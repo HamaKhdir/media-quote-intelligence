@@ -1,0 +1,37 @@
+# --- Private working notes (never published) ---
+PLAN.md
+notes/
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Scraped raw content (kept locally for audit, never published) ---
+data/snapshots/
+data/raw/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# --- Node ---
+node_modules/
+frontend/dist/
+
+# --- OS / editors ---
+.DS_Store
+.idea/
+.vscode/
+*.swp
