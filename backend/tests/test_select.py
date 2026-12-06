@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,9 +11,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from quotes.db.models import Article, Base, LlmCall, QuoteCandidate, Run, RunStatus, RunType, Source
-from quotes.llm.client import BudgetExceeded, LlmClient, LlmError, cost_usd
+from quotes.llm.client import BudgetExceeded, LlmError, cost_usd
 from quotes.pipeline.candidates import extract_pending
 from quotes.select.quotes import response_schema, select_for_article, select_pending
+from tests.fakes import fake_llm
 
 MODEL = "claude-haiku-5-5"
 PARAGRAPHS = [
@@ -23,35 +22,6 @@ PARAGRAPHS = [
     "Residents gathered in the square on Sunday.",
     '"The weather was lovely and everyone enjoyed the afternoon," a local man said.',
 ]
-
-
-class FakeMessages:
-    def __init__(self, replies: list[dict[str, Any]], stop_reason: str = "end_turn") -> None:
-        self.replies = replies
-        self.stop_reason = stop_reason
-        self.calls: list[dict[str, Any]] = []
-
-    def create(self, **kwargs: Any) -> SimpleNamespace:
-        self.calls.append(kwargs)
-        body = self.replies[len(self.calls) - 1]
-        return SimpleNamespace(
-            stop_reason=self.stop_reason,
-            content=[SimpleNamespace(type="text", text=json.dumps(body))],
-            usage=SimpleNamespace(
-                input_tokens=2_000,
-                output_tokens=400,
-                cache_read_input_tokens=0,
-                cache_creation_input_tokens=0,
-            ),
-            _request_id="req_test",
-        )
-
-
-def fake_llm(
-    replies: list[dict[str, Any]], *, budget: float = 1.0, stop: str = "end_turn"
-) -> LlmClient:
-    messages = FakeMessages(replies, stop)
-    return LlmClient(None, daily_budget_usd=budget, client=SimpleNamespace(messages=messages))  # type: ignore[arg-type]
 
 
 def decision(cid: str, *, keep: bool, speaker: str | None = None) -> dict[str, Any]:

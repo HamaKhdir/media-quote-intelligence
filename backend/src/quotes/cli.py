@@ -11,6 +11,8 @@ from typing import Any
 
 import typer
 
+from quotes.claims.embed import FastEmbedder, embed_pending
+from quotes.claims.extract import extract_pending_claims
 from quotes.config import Settings, get_settings
 from quotes.db import session_scope
 from quotes.db.models import Run, RunType
@@ -89,6 +91,20 @@ def step_promote(run: RunHandle, settings: Settings) -> dict[str, Any]:
     return stats.as_dict()
 
 
+def step_claims(run: RunHandle, settings: Settings) -> dict[str, Any]:
+    # Two commits: claims paid for are kept even if embedding fails afterwards.
+    with session_scope() as session:
+        extracted = extract_pending_claims(
+            session, _llm(settings), model=settings.llm_select_model, run_id=run.id
+        ).as_dict()
+    embedder = FastEmbedder(settings.embedding_model, cache_dir=settings.models_dir)
+    with session_scope() as session:
+        embedded = embed_pending(session, embedder).as_dict()
+    stats = {**extracted, **embedded}
+    run.stats["claims"] = stats
+    return stats
+
+
 def step_report(run: RunHandle, settings: Settings) -> dict[str, Any]:
     with session_scope() as session:
         report = build_report(session, reports_dir=settings.reports_dir, run_id=run.id)
@@ -109,7 +125,7 @@ def collect_cmd(limit: int = typer.Option(10, help="Maximum new articles to fetc
 
 @app.command("extract-candidates")
 def extract_candidates_cmd() -> None:
-    """Find direct-quote candidates in stored articles that have none yet (no LLM)."""
+    """Find quote and key-statement candidates in stored articles (no LLM)."""
     with tracked_run(RunType.daily, {"step": "candidates"}) as run:
         typer.echo(f"run {run.id}: {step_candidates(run)}")
 
@@ -123,9 +139,16 @@ def select_cmd(limit: int = typer.Option(10, help="Maximum articles to send to t
 
 @app.command("promote")
 def promote_cmd() -> None:
-    """Verify selected candidates (V1, V2, V5, V10) and store them as quotes."""
+    """Verify selected candidates (V1-V10) and store them as quotes."""
     with tracked_run(RunType.daily, {"step": "promote"}) as run:
         typer.echo(f"run {run.id}: {step_promote(run, get_settings())}")
+
+
+@app.command("claims")
+def claims_cmd() -> None:
+    """Write a structured claim for each new verified quote (LLM), then embed it (local)."""
+    with tracked_run(RunType.daily, {"step": "claims"}) as run:
+        typer.echo(f"run {run.id}: {step_claims(run, get_settings())}")
 
 
 @app.command("report")
@@ -153,7 +176,7 @@ def run_daily_cmd(
     limit: int = typer.Option(30, help="Maximum new articles to fetch."),
     select_limit: int = typer.Option(50, help="Maximum articles to send to the LLM."),
 ) -> None:
-    """Full daily pipeline: collect -> candidates -> select -> verify -> report."""
+    """Full daily pipeline: collect -> candidates -> select -> verify -> claims -> report."""
     settings = get_settings()
     params = {"step": "all", "limit": limit, "select_limit": select_limit}
     with tracked_run(RunType.daily, params) as run:
@@ -161,6 +184,7 @@ def run_daily_cmd(
         step_candidates(run)
         step_select(run, settings, select_limit)
         step_promote(run, settings)
+        step_claims(run, settings)
         step_report(run, settings)
     for name, stats in run.stats.items():
         typer.echo(f"{name:>10}: {stats}")

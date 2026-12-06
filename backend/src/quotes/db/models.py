@@ -17,6 +17,7 @@ import enum
 from datetime import UTC, datetime
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -37,6 +38,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # JSONB on Postgres, plain JSON elsewhere (keeps unit tests DB-agnostic).
 JsonType = JSON().with_variant(JSONB(), "postgresql")
+# pgvector on Postgres, a JSON list elsewhere. No fixed dimension: the vector
+# size depends on the embedding model, which is stored next to each vector.
+VectorType = Vector().with_variant(JSON(none_as_null=True), "sqlite")
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -90,6 +94,14 @@ class RunStatus(enum.StrEnum):
 class QuoteType(enum.StrEnum):
     direct = "direct"  # found by code between quotation marks
     key_statement = "key_statement"  # a numbered sentence selected by the LLM
+
+
+class ClaimType(enum.StrEnum):
+    status = "status"  # the state of something: "talks have stalled"
+    figure = "figure"  # a number: "400 drones were shot down"
+    forecast = "forecast"  # an expectation: "talks will start next week"
+    event = "event"  # something that happened: "the dam was destroyed"
+    position = "position"  # a stance: "Ukraine will not cede territory"
 
 
 class QuoteStatus(enum.StrEnum):
@@ -241,6 +253,29 @@ class Quote(Base):
     status: Mapped[QuoteStatus] = mapped_column(Enum(QuoteStatus, name="quote_status"))
     verification: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
     last_verified_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class Claim(Base):
+    """What a quote asserts, in a structured form: the basis for obsolescence.
+
+    Written by the LLM, never shown as quote text. Code owns the quote link,
+    the as-of date (the article's publication date) and the topic key format.
+    """
+
+    __tablename__ = "claims"
+    __table_args__ = (UniqueConstraint("quote_id", name="uq_claim_quote"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"))
+    subject: Mapped[str] = mapped_column(String(300))  # "US-Russia peace talks"
+    topic_key: Mapped[str] = mapped_column(String(150), index=True)  # "peace_initiatives.status"
+    claim_type: Mapped[ClaimType] = mapped_column(Enum(ClaimType, name="claim_type"))
+    value: Mapped[str] = mapped_column(Text)  # "to start next week"
+    as_of: Mapped[datetime] = _ts()
+    embedding: Mapped[list[float] | None] = mapped_column(VectorType)
+    embedding_model: Mapped[str | None] = mapped_column(String(100))
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
 
 
 class Report(Base):
