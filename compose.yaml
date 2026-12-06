@@ -1,0 +1,27 @@
+# Local development stack. Production uses infra/compose.prod.yaml (S3).
+#   docker compose up -d db      # start Postgres only
+#   docker compose down          # stop (data is kept in the named volume)
+
+services:
+  db:
+    # Postgres 16 with the pgvector extension (used for claim clustering / dedup).
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-quotes}
+      POSTGRES_USER: ${POSTGRES_USER:-quotes}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      # Bound to localhost only: the database is never exposed to the network.
+      # 5434 avoids clashing with a Postgres already installed on the host.
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

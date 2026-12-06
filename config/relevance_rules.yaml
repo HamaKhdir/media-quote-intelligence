@@ -1,0 +1,60 @@
+# Deterministic relevance rules for article detection (brief §2.2:
+# "automatically and deterministically (not probabilistically)").
+#
+# Every candidate article gets a score = sum of the weights of the rules it
+# matches. Articles at or above `threshold` are fetched and read. The list of
+# matched rule ids is stored with each article, so every inclusion/exclusion
+# can be explained. No LLM is involved at this stage.
+#
+# Patterns are case-insensitive regular expressions matched on word boundaries.
+
+version: 2
+threshold: 3
+
+rules:
+  # --- Discovery context -------------------------------------------------
+  - id: editor_topic
+    description: Listed on an editor-curated topic page (BBC "War in Ukraine" / "Ukraine")
+    field: discovered_via
+    pattern: "^topic:(war_in_ukraine|ukraine)"
+    weight: 5
+
+  # --- Strong signals in the title ----------------------------------------
+  - id: title_ukraine
+    field: title
+    pattern: "ukrain\\w*|kyiv|kiev"
+    weight: 3
+  - id: title_war_actors
+    field: title
+    pattern: "zelensk\\w*|putin|kremlin|peskov|lavrov|shoigu|gerasimov|syrskyi|umerov"
+    weight: 3
+  - id: title_frontline
+    field: title
+    pattern: "donbas|donetsk|luhansk|zaporizhzhia|kherson|kharkiv|crimea|pokrovsk|kursk|odesa|sumy"
+    weight: 3
+
+  # --- Medium signals in the title ------------------------------------------
+  - id: title_russia
+    field: title
+    pattern: "russia\\w*|moscow"
+    weight: 2
+  - id: title_conflict_terms
+    field: title
+    pattern: "ceasefire|peace (talks|deal|plan)|sanction\\w*|shadow fleet|sabotage|hybrid (attack|war\\w*)|drone\\w*|missile\\w*|front ?line|offensive|mobilis\\w*|mobiliz\\w*"
+    weight: 1
+  - id: title_allies
+    field: title
+    pattern: "nato|coalition of the willing|military aid|weapons? (package|deliveries)"
+    weight: 1
+
+  # --- URL path signals -----------------------------------------------------
+  - id: url_europe_section
+    field: url
+    pattern: "/world/europe"
+    weight: 1
+
+  # --- Summary/description (RSS, sitemaps) ----------------------------------
+  - id: summary_ukraine
+    field: summary
+    pattern: "ukrain\\w*|kyiv|zelensk\\w*|kremlin"
+    weight: 1

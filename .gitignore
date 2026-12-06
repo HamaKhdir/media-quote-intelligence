@@ -10,8 +10,7 @@ notes/
 *.key
 
 # --- Scraped raw content (kept locally for audit, never published) ---
-data/snapshots/
-data/raw/
+data/
 
 # --- Python ---
 __pycache__/
@@ -35,3 +34,6 @@ frontend/dist/
 .idea/
 .vscode/
 *.swp
+
+# Claude Code local settings
+.claude/settings.local.json
