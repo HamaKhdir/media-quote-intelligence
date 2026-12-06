@@ -23,6 +23,8 @@ from quotes.discovery.relevance import default_scorer
 from quotes.fetch.http import Fetcher
 from quotes.llm.client import LlmClient
 from quotes.logging import configure_logging, get_logger
+from quotes.obsolescence.find import find_candidates
+from quotes.obsolescence.judge import judge_pending as judge_obsolete
 from quotes.pipeline.backfill import (
     day_coverage,
     listed_per_day,
@@ -34,7 +36,7 @@ from quotes.pipeline.candidates import extract_pending
 from quotes.pipeline.collect import collect
 from quotes.pipeline.promote import promote_pending
 from quotes.pipeline.refresh import refresh_publications
-from quotes.pipeline.report import build_report
+from quotes.pipeline.report import build_report, window
 from quotes.pipeline.runs import RunHandle, tracked_run
 from quotes.report.render import LONDON
 from quotes.select.quotes import select_pending
@@ -153,6 +155,27 @@ def step_claims(
     return stats
 
 
+def step_obsolescence(
+    run: RunHandle,
+    settings: Settings,
+    *,
+    all_history: bool = False,
+    budget_usd: float | None = None,
+) -> dict[str, Any]:
+    """Pair shown quotes with newer, close ones (code), then judge the pairs (LLM)."""
+    embedder_name = FastEmbedder(settings.embedding_model, cache_dir=settings.models_dir).name
+    since = None if all_history else window(datetime.now(UTC).astimezone(LONDON).date())[2]
+    with session_scope() as session:
+        found = find_candidates(session, model=embedder_name, since=since).as_dict()
+    with session_scope() as session:
+        judged = judge_obsolete(
+            session, _llm(settings, budget_usd), model=settings.llm_select_model, run_id=run.id
+        ).as_dict()
+    stats = {**found, "judge": judged}
+    run.stats["obsolescence"] = stats
+    return stats
+
+
 def step_report(run: RunHandle, settings: Settings) -> dict[str, Any]:
     with session_scope() as session:
         report = build_report(session, reports_dir=settings.reports_dir, run_id=run.id)
@@ -197,6 +220,21 @@ def claims_cmd() -> None:
     """Claim per new verified quote (LLM), then embed, cluster and dedup (local, no LLM)."""
     with tracked_run(RunType.daily, {"step": "claims"}) as run:
         typer.echo(f"run {run.id}: {step_claims(run, get_settings())}")
+
+
+@app.command("obsolescence")
+def obsolescence_cmd(
+    all_history: Annotated[
+        bool, typer.Option(help="Judge every stored quote, not only the report window.")
+    ] = False,
+    budget_usd: Annotated[float | None, typer.Option(help="LLM budget for today.")] = None,
+) -> None:
+    """Find quotes that newer quotes have overtaken (code pairs, LLM judges)."""
+    with tracked_run(RunType.daily, {"step": "obsolescence", "all_history": all_history}) as run:
+        stats = step_obsolescence(
+            run, get_settings(), all_history=all_history, budget_usd=budget_usd
+        )
+        typer.echo(f"run {run.id}: {stats}")
 
 
 @app.command("report")
@@ -289,7 +327,7 @@ def run_daily_cmd(
     limit: int = typer.Option(30, help="Maximum new articles to fetch."),
     select_limit: int = typer.Option(50, help="Maximum articles to send to the LLM."),
 ) -> None:
-    """Full daily pipeline: collect -> candidates -> select -> verify -> claims -> report."""
+    """Daily pipeline: collect, candidates, select, verify, claims, obsolescence, report."""
     settings = get_settings()
     params = {"step": "all", "limit": limit, "select_limit": select_limit}
     with tracked_run(RunType.daily, params) as run:
@@ -298,6 +336,7 @@ def run_daily_cmd(
         step_select(run, settings, select_limit)
         step_promote(run, settings)
         step_claims(run, settings)
+        step_obsolescence(run, settings)
         step_report(run, settings)
     for name, stats in run.stats.items():
         typer.echo(f"{name:>10}: {stats}")

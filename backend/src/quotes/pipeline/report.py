@@ -57,13 +57,17 @@ def _also_reported(session: Session, quotes: list[Quote]) -> dict[int, list[tupl
 
 
 def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteView]:
-    """Verified quotes of the window, each claim once (duplicates become links)."""
+    """Verified, current quotes of the window, each claim once.
+
+    Duplicates become "Also reported in" links; superseded quotes are left out.
+    """
     rows = list(
         session.scalars(
             select(Quote)
             .where(
                 Quote.status == QuoteStatus.verified,
                 Quote.duplicate_of_id.is_(None),
+                Quote.superseded_by_id.is_(None),
                 Quote.publication_date >= start,
                 Quote.publication_date < end,
             )

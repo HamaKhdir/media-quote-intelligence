@@ -22,9 +22,11 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 | Verify | **code** | Ten deterministic checks ([`checks.py`](backend/src/quotes/verify/checks.py), 100% line and branch coverage enforced in CI): V1 exact substring of the stored paragraph **and** of the raw HTML snapshot, V2 single paragraph, V3 no ellipsis stitching, V4 speaker named near the quote, V5 complete metadata, V6 date sanity, V7 canonical URL on the source's own domain, V8 length and cleanliness, V9 no duplicates, V10 speaker known. |
 | Summarise claims | **LLM** | One structured claim per verified quote (subject, topic key, type, value), again by local ID only. Claims are metadata for grouping and obsolescence, never shown as quote text. Code sets the as-of date (the article's publication date) and normalises the key. |
 | Embed claims | **code** | A small local model ([fastembed](https://github.com/qdrant/fastembed), `bge-small-en-v1.5`, no API key, no cost) turns each claim into a vector stored with pgvector, behind a port so a hosted provider can replace it. |
-| Group claims | **code** | Each new claim joins the cluster of its nearest claim, or starts one (clusters feed obsolescence). Duplicate *candidates* are kept quotes with the same speaker, from a different article, within cosine distance 0.15. Near-verbatim text (one outlet's transcript of another's) is a duplicate at once. |
+| Group claims | **code** | Each new claim joins the cluster of its nearest claim, or starts one (a "related quotes" marker only; clusters chain too easily to decide anything). Duplicate *candidates* are kept quotes with the same speaker, from a different article, within cosine distance 0.15. Near-verbatim text (one outlet's transcript of another's) is a duplicate at once. |
 | Judge duplicates | **LLM** | The remaining candidate pairs (at most three per quote) go to Haiku as `P1..Pn`, reason first and then a yes/no verdict. Every pair, verdict and call is stored in `duplicate_checks`. Duplicates are kept for audit and shown once, as *Also reported in*. |
-| Report | **code** | Deterministic Markdown. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
+| Find what may be outdated | **code** | Each shown quote whose claim can expire (a status, figure, forecast or position, never an event) is paired with up to five quotes published on a later London day within cosine distance 0.20. |
+| Judge obsolescence | **LLM** | Haiku answers one question per pair `P1..Pn`, reason first: does the newer quote make the older one no longer current? Code refuses any "yes" whose newer quote is not shown or not from a later day. A superseded quote stays in the database, linked to the quote that overtook it, and leaves the report. |
+| Report | **code** | Deterministic Markdown of non-obsolete quotes only. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
 
 This separation is an architectural rule, not just a convention: [import-linter](backend/pyproject.toml) fails CI if `quotes.verify` or `quotes.report.render` ever imports `quotes.llm`.
 
@@ -51,6 +53,7 @@ From the S1 live runs (Claude Haiku 5.5 for selection, `effort: low`):
 | Claims for 113 verified quotes (24 articles) | $0.015 |
 | Backfill 1 Oct – 6 Dec: 143 articles, 1,898 candidates, 721 verified quotes and their claims | $0.25 |
 | Judging 114 duplicate candidate pairs | $0.007 |
+| Judging 658 obsolescence pairs over the whole history (20 quotes superseded) | $0.048 |
 
 Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, request ID). A daily budget guard stops the pipeline *before* spending once the limit is reached, and identical requests are replayed from the database at no cost.
 
@@ -64,7 +67,7 @@ docker compose up -d db           # Postgres 16 + pgvector, bound to 127.0.0.1 o
 cd backend
 uv sync
 uv run alembic upgrade head
-uv run quotes run-daily           # collect → candidates → select → verify → claims → report
+uv run quotes run-daily           # collect → candidates → select → verify → claims → obsolescence → report
 uv run quotes serve               # dashboard on http://127.0.0.1:8000
 ```
 
@@ -86,6 +89,8 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - `claims`: one structured claim per verified quote, its embedding (pgvector), the embedding model that produced it and its cluster; a model change re-embeds and regroups every claim rather than mixing incomparable vectors.
 - `quotes.duplicate_of_id` and `duplicate_method` (`text` or `llm`): link a quote to the kept quote that reports the same remark, so nothing is deleted.
 - `duplicate_checks`: every candidate pair the LLM judged, with its verdict, reason and call.
+- `quotes.superseded_by_id`: the newer quote that made this one obsolete. It is never cleared, so earlier reports stay consistent.
+- `obsolescence_checks`: every older/newer pair the LLM judged, with its distance, verdict, reason and call.
 - `llm_calls`, `runs`, `reports`: the audit trail.
 
 ## Engineering
@@ -103,7 +108,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S1 ✅ | Walking skeleton |
 | S2 ✅ | Depth: full V1–V10 checks, publication names, key statements, claims and embeddings, claim-level dedup |
 | S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
-| S5 | Full report: claim-based obsolescence, LLM section summaries, "new since yesterday" |
+| S5 🚧 | Full report: claim-based obsolescence ✅, LLM section summaries, "new since yesterday" |
 | S6 | Dashboard: reports, logs, database access, roles |
 | S7 | Evaluation against a hand-labelled gold set |
 | S3 | Deployment with invite-only authentication (moved to the end: not required by the brief) |

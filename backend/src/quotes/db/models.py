@@ -256,6 +256,9 @@ class Quote(Base):
     # Kept for audit and shown as "Also reported in", never as a second quote.
     duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
     duplicate_method: Mapped[str | None] = mapped_column(String(10))  # text | llm
+    # A newer quote whose facts have overtaken this one. Set once, never cleared,
+    # so a quote hidden from one report does not reappear in the next.
+    superseded_by_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
     last_verified_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
@@ -298,6 +301,26 @@ class DuplicateCheck(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)
     candidate_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"))
+    distance: Mapped[float] = mapped_column(Float)
+    verdict: Mapped[bool | None] = mapped_column(Boolean)
+    reason: Mapped[str | None] = mapped_column(Text)
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
+
+
+class ObsolescenceCheck(Base):
+    """An older quote paired with a newer, close one: "has the newer overtaken it?"
+
+    Code creates the pair, the LLM gives the verdict, and code applies it only
+    if the newer quote really is newer and still shown.
+    """
+
+    __tablename__ = "obsolescence_checks"
+    __table_args__ = (UniqueConstraint("quote_id", "newer_id", name="uq_obsolescence_pair"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)
+    newer_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"))
     distance: Mapped[float] = mapped_column(Float)
     verdict: Mapped[bool | None] = mapped_column(Boolean)
     reason: Mapped[str | None] = mapped_column(Text)
