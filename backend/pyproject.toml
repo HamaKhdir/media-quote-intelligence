@@ -29,6 +29,7 @@ dependencies = [
     "uvicorn[standard]>=0.55.0",
     "markdown>=3.11.4",
     "nh3>=0.3.8",
+    "pysbd>=0.3.4",
 ]
 
 [project.scripts]
@@ -71,7 +72,7 @@ plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 # Third-party libraries without type hints.
-module = ["feedparser.*", "trafilatura.*", "extruct.*", "protego.*", "lxml.*"]
+module = ["feedparser.*", "trafilatura.*", "extruct.*", "protego.*", "lxml.*", "pysbd.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

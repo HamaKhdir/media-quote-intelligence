@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from quotes.db.models import Article, Base, QuoteCandidate, Run, RunStatus, RunType, Source
 from quotes.parse.candidates import MIN_WORDS, extract_candidates, find_quote_spans
 from quotes.parse.text import plain_text
-from quotes.pipeline.candidates import extract_pending
+from quotes.pipeline.candidates import CANDIDATES_VERSION, extract_pending
 
 
 def one(paragraph: str) -> list[tuple[str, str | None, str | None]]:
@@ -245,3 +245,35 @@ def test_leading_time_phrase_is_not_part_of_the_speaker() -> None:
         'However, a day later the prime minister said he "had confirmed his full support for it".'
     )
     assert speaker == "the prime minister"
+
+
+def test_older_articles_gain_statements_without_touching_existing_candidates(
+    session: Session,
+) -> None:
+    # An article processed by an older extractor (quotes only, no version marker).
+    article = session.scalars(select(Article)).one()
+    article.paragraphs = [
+        *article.paragraphs,
+        "Kremlin spokesman Dmitry Peskov said Moscow was ready for talks without conditions.",
+    ]
+    old = QuoteCandidate(
+        article_id=article.id,
+        paragraph_index=0,
+        char_start=1,
+        char_end=50,
+        text="This is a decision for the people of Ukraine alone,",
+        kind="full",
+        word_count=10,
+        extractor_version="1",
+        selected=True,
+    )
+    session.add(old)
+    session.flush()
+
+    stats = extract_pending(session)
+    assert stats.articles == 1 and stats.candidates == 1 and stats.statements == 1
+    kinds = sorted(c.kind for c in session.scalars(select(QuoteCandidate)))
+    assert kinds == ["full", "statement"]
+    assert old.selected is True  # the earlier judgement is kept
+    assert article.candidates_version == CANDIDATES_VERSION
+    assert extract_pending(session).articles == 0

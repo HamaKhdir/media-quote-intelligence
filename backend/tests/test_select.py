@@ -160,7 +160,7 @@ def test_prompt_wraps_article_as_data(session: Session) -> None:
     sent = llm.client.messages.calls[0]  # type: ignore[attr-defined]
     user = sent["messages"][0]["content"]
     assert user.startswith("<article>") and "<candidates>" in user
-    assert "C1 | paragraph P0" in user
+    assert "C1 | quote | paragraph P0" in user
     assert sent["output_config"]["format"]["type"] == "json_schema"
 
 
@@ -197,6 +197,11 @@ def test_identical_request_is_replayed_without_calling_the_api(session: Session)
     reply = {"decisions": [decision("C1", keep=True), decision("C2", keep=False)]}
     llm = fake_llm([reply])
     select_for_article(session, llm, article(session), model=MODEL, run_id=None)
+    # Simulate a run that stopped after the LLM call but before the decisions
+    # were stored: the candidates are unjudged again, the call is recorded.
+    for c in candidates(session):
+        c.selection_llm_call_id = None
+    session.flush()
     again = select_for_article(session, llm, article(session), model=MODEL, run_id=None)
     assert len(llm.client.messages.calls) == 1  # type: ignore[attr-defined]
     assert again.replayed == 1 and again.cost_usd == 0.0
@@ -233,3 +238,30 @@ def test_unexpected_stop_reason_is_an_error_but_the_cost_is_recorded(session: Se
         select_for_article(session, llm, article(session), model=MODEL, run_id=None)
     call = session.scalars(select(LlmCall)).one()
     assert call.cost_usd > 0 and call.response["ok"] is False
+
+
+def test_only_unjudged_candidates_are_sent_again(session: Session) -> None:
+    # S2: statements are added to articles whose quotes were judged in S1.
+    first = fake_llm([{"decisions": [decision("C1", keep=True), decision("C2", keep=False)]}])
+    select_for_article(session, first, article(session), model=MODEL, run_id=None)
+    judged = {c.id: c.selection for c in candidates(session)}
+
+    new = QuoteCandidate(
+        article_id=article(session).id,
+        paragraph_index=0,
+        char_start=0,
+        char_end=60,
+        text="Officials said the talks would resume in Geneva next week.",
+        kind="statement",
+        word_count=10,
+        extractor_version="s1",
+    )
+    session.add(new)
+    session.flush()
+    second = fake_llm([{"decisions": [decision("C1", keep=True)]}])
+    stats = select_for_article(session, second, article(session), model=MODEL, run_id=None)
+
+    user = second.client.messages.calls[0]["messages"][0]["content"]  # type: ignore[attr-defined]
+    assert "C1 | statement | paragraph P0" in user and "C2" not in user
+    assert stats.candidates_judged == 1 and new.selected
+    assert {c.id: c.selection for c in candidates(session) if c.id in judged} == judged

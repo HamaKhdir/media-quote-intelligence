@@ -1,4 +1,4 @@
-"""Select material direct quotes: the LLM judges candidates by ID only.
+"""Select material quotes and key statements: the LLM judges candidates by ID only.
 
 Flow for one article
 1. Code numbers the article's candidates C1..Cn (local IDs; database IDs are
@@ -29,11 +29,11 @@ from quotes.parse.text import plain_text
 
 log = get_logger(__name__)
 
-PROMPT_FILE = Path(__file__).resolve().parents[1] / "llm" / "prompts" / "select_quotes.v1.md"
+PROMPT_FILE = Path(__file__).resolve().parents[1] / "llm" / "prompts" / "select_quotes.v2.md"
 SYSTEM_PROMPT = PROMPT_FILE.read_text(encoding="utf-8")
 # The version names the prompt file and pins its exact content: editing the
 # prompt without bumping the file name still produces a new version string.
-PROMPT_VERSION = "select_quotes.v1+" + hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:8]
+PROMPT_VERSION = "select_quotes.v2+" + hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:8]
 PURPOSE = "select_quotes"
 
 TOPIC_TAGS = (
@@ -118,8 +118,10 @@ def build_user_message(
         local_id = f"C{n}"
         local_ids.append(local_id)
         hint = c.speaker_guess or "unknown"
+        kind = "statement" if c.kind == "statement" else "quote"
         lines.append(
-            f'{local_id} | paragraph P{c.paragraph_index} | speaker hint: {hint} | "{c.text}"'
+            f"{local_id} | {kind} | paragraph P{c.paragraph_index} | "
+            f'speaker hint: {hint} | "{c.text}"'
         )
     message = (
         "<article>\n"
@@ -177,7 +179,12 @@ def select_for_article(
     candidates = list(
         session.scalars(
             select(QuoteCandidate)
-            .where(QuoteCandidate.article_id == article.id)
+            .where(
+                QuoteCandidate.article_id == article.id,
+                # Judged candidates are never sent again (no double cost, and an
+                # earlier decision is never silently replaced).
+                QuoteCandidate.selection_llm_call_id.is_(None),
+            )
             .order_by(QuoteCandidate.paragraph_index, QuoteCandidate.char_start)
         )
     )

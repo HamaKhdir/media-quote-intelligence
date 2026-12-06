@@ -150,6 +150,9 @@ class Article(Base):
     paragraphs: Mapped[list[str]] = mapped_column(JsonType)
     fetched_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
+    # Extractor versions that have scanned this article for candidates, e.g.
+    # "q1+s1". A newer extractor rescans and adds only the spans it is first to find.
+    candidates_version: Mapped[str | None] = mapped_column(String(40))
 
     source: Mapped[Source] = relationship()
 
@@ -168,7 +171,7 @@ class QuoteCandidate(Base):
     char_start: Mapped[int] = mapped_column(Integer)
     char_end: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
-    kind: Mapped[str] = mapped_column(String(20))  # full | partial | open
+    kind: Mapped[str] = mapped_column(String(20))  # full | partial | open | statement
     word_count: Mapped[int] = mapped_column(Integer)
     speaker_guess: Mapped[str | None] = mapped_column(String(300))
     attribution_verb: Mapped[str | None] = mapped_column(String(50))

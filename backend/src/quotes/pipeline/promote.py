@@ -133,7 +133,7 @@ def promote_pending(session: Session, *, snapshots_dir: Path, run_id: int) -> Pr
         quote = Quote(
             **fields,
             publication=article.publication,
-            quote_type=QuoteType.direct,
+            quote_type=QuoteType.key_statement if cand.kind == "statement" else QuoteType.direct,
             speaker=selection.get("speaker"),
             speaker_role=selection.get("speaker_role"),
             paragraph_index=cand.paragraph_index,

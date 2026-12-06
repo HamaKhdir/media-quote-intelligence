@@ -14,7 +14,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from quotes.db.models import Quote, QuoteStatus, Report
+from quotes.db.models import Quote, QuoteStatus, QuoteType, Report
 from quotes.logging import get_logger
 from quotes.report.render import LONDON, QuoteView, missing_quotes, render_report
 
@@ -57,6 +57,7 @@ def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteV
             article_title=q.article_title,
             article_url=q.article_url,
             topic_tags=tuple(q.topic_tags),
+            is_statement=q.quote_type == QuoteType.key_statement,
         )
         for q in rows
     ]

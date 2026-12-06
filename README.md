@@ -16,6 +16,7 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 |---|---|---|
 | Find articles | **code** | RSS, news sitemaps and editor-curated topic pages, filtered by versioned regex rules ([`config/relevance_rules.yaml`](config/relevance_rules.yaml)). Every inclusion records the rules it matched. |
 | Find quotes | **code** | Every span between double quotation marks, with its paragraph and character offsets, plus a guessed speaker from attribution verbs. |
+| Find key statements | **code** | Whole sentences of reported speech without quotation marks ("Peskov said Moscow was ready for talks"), split with pysbd and kept only when an attribution verb names a speaker. Shown in the report as *Reported:*, never as a quote. |
 | Judge quotes | **LLM** | Sees the candidates as `C1..Cn` and returns decisions **by ID only**. A JSON schema restricts the IDs to that article's list. |
 | Write the quote | **code** | Copies the text from the candidate. The model's speaker is kept only if that exact string occurs in the article. |
 | Verify | **code** | Ten deterministic checks ([`checks.py`](backend/src/quotes/verify/checks.py), 100% line and branch coverage enforced in CI): V1 exact substring of the stored paragraph **and** of the raw HTML snapshot, V2 single paragraph, V3 no ellipsis stitching, V4 speaker named near the quote, V5 complete metadata, V6 date sanity, V7 canonical URL on the source's own domain, V8 length and cleanliness, V9 no duplicates, V10 speaker known. |
@@ -42,6 +43,7 @@ From the S1 live runs (Claude Haiku 5.5 for selection, `effort: low`):
 | Per article | ≈ $0.001 (≈ 3.8k input, 1.2k output tokens) |
 | 28 articles, 237 candidates | $0.026 |
 | Full daily run (8 new articles) | 52 s, $0.005 |
+| Key statements for 28 articles (158 candidates, 49 verified) | $0.021 |
 
 Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, request ID). A daily budget guard stops the pipeline *before* spending once the limit is reached, and identical requests are replayed from the database at no cost.
 
@@ -85,7 +87,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 |---|---|
 | S0 ✅ | Source access spike |
 | S1 ✅ | Walking skeleton (this) |
-| S2 | Depth: key statements (non-quoted sentences, selected by ID), full V1–V10 checks, publication names |
+| S2 🚧 | Depth: full V1–V10 checks ✅, publication names ✅, key statements ✅, claim-level dedup, obsolescence groundwork |
 | S3 | Deployment with invite-only authentication |
 | S4 | Backfill from 1 Oct 2026, additional sources, user-selected periods |
 | S5 | Full report: claim-based obsolescence, LLM section summaries, "new since yesterday" |

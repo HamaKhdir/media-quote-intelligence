@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -203,6 +204,18 @@ def test_self_check_catches_a_tampered_quote() -> None:
         quotes, period_start=date(2026, 11, 23), period_end=date(2026, 12, 6), generated_at=NOW
     )
     assert missing_quotes(md.replace("never", "not"), quotes) == [1]
+
+
+def test_statements_are_never_shown_as_direct_quotes() -> None:
+    text = "Kremlin spokesman Dmitry Peskov said Moscow was ready for talks."
+    view = replace(_view(3, text, ("peace_initiatives",)), is_statement=True)
+    md = render_report(
+        [view], period_start=date(2026, 11, 23), period_end=date(2026, 12, 6), generated_at=NOW
+    )
+    assert f"*Reported:* {text}" in md and f'"{text}"' not in md
+    assert "0 verified quotes and 1 key statements from 1 articles" in md
+    assert missing_quotes(md, [view]) == []
+    assert missing_quotes(md.replace("ready", "eager"), [view]) == [3]
 
 
 def test_window_is_fourteen_london_days_inclusive() -> None:
