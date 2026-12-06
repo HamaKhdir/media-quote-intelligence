@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,9 +11,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from quotes.db.models import Article, Base, LlmCall, QuoteCandidate, Run, RunStatus, RunType, Source
-from quotes.llm.client import BudgetExceeded, LlmClient, LlmError, cost_usd
+from quotes.llm.client import BudgetExceeded, LlmError, cost_usd
 from quotes.pipeline.candidates import extract_pending
 from quotes.select.quotes import response_schema, select_for_article, select_pending
+from tests.fakes import fake_llm
 
 MODEL = "claude-haiku-5-5"
 PARAGRAPHS = [
@@ -23,35 +22,6 @@ PARAGRAPHS = [
     "Residents gathered in the square on Sunday.",
     '"The weather was lovely and everyone enjoyed the afternoon," a local man said.',
 ]
-
-
-class FakeMessages:
-    def __init__(self, replies: list[dict[str, Any]], stop_reason: str = "end_turn") -> None:
-        self.replies = replies
-        self.stop_reason = stop_reason
-        self.calls: list[dict[str, Any]] = []
-
-    def create(self, **kwargs: Any) -> SimpleNamespace:
-        self.calls.append(kwargs)
-        body = self.replies[len(self.calls) - 1]
-        return SimpleNamespace(
-            stop_reason=self.stop_reason,
-            content=[SimpleNamespace(type="text", text=json.dumps(body))],
-            usage=SimpleNamespace(
-                input_tokens=2_000,
-                output_tokens=400,
-                cache_read_input_tokens=0,
-                cache_creation_input_tokens=0,
-            ),
-            _request_id="req_test",
-        )
-
-
-def fake_llm(
-    replies: list[dict[str, Any]], *, budget: float = 1.0, stop: str = "end_turn"
-) -> LlmClient:
-    messages = FakeMessages(replies, stop)
-    return LlmClient(None, daily_budget_usd=budget, client=SimpleNamespace(messages=messages))  # type: ignore[arg-type]
 
 
 def decision(cid: str, *, keep: bool, speaker: str | None = None) -> dict[str, Any]:
@@ -160,7 +130,7 @@ def test_prompt_wraps_article_as_data(session: Session) -> None:
     sent = llm.client.messages.calls[0]  # type: ignore[attr-defined]
     user = sent["messages"][0]["content"]
     assert user.startswith("<article>") and "<candidates>" in user
-    assert "C1 | paragraph P0" in user
+    assert "C1 | quote | paragraph P0" in user
     assert sent["output_config"]["format"]["type"] == "json_schema"
 
 
@@ -197,6 +167,11 @@ def test_identical_request_is_replayed_without_calling_the_api(session: Session)
     reply = {"decisions": [decision("C1", keep=True), decision("C2", keep=False)]}
     llm = fake_llm([reply])
     select_for_article(session, llm, article(session), model=MODEL, run_id=None)
+    # Simulate a run that stopped after the LLM call but before the decisions
+    # were stored: the candidates are unjudged again, the call is recorded.
+    for c in candidates(session):
+        c.selection_llm_call_id = None
+    session.flush()
     again = select_for_article(session, llm, article(session), model=MODEL, run_id=None)
     assert len(llm.client.messages.calls) == 1  # type: ignore[attr-defined]
     assert again.replayed == 1 and again.cost_usd == 0.0
@@ -233,3 +208,30 @@ def test_unexpected_stop_reason_is_an_error_but_the_cost_is_recorded(session: Se
         select_for_article(session, llm, article(session), model=MODEL, run_id=None)
     call = session.scalars(select(LlmCall)).one()
     assert call.cost_usd > 0 and call.response["ok"] is False
+
+
+def test_only_unjudged_candidates_are_sent_again(session: Session) -> None:
+    # S2: statements are added to articles whose quotes were judged in S1.
+    first = fake_llm([{"decisions": [decision("C1", keep=True), decision("C2", keep=False)]}])
+    select_for_article(session, first, article(session), model=MODEL, run_id=None)
+    judged = {c.id: c.selection for c in candidates(session)}
+
+    new = QuoteCandidate(
+        article_id=article(session).id,
+        paragraph_index=0,
+        char_start=0,
+        char_end=60,
+        text="Officials said the talks would resume in Geneva next week.",
+        kind="statement",
+        word_count=10,
+        extractor_version="s1",
+    )
+    session.add(new)
+    session.flush()
+    second = fake_llm([{"decisions": [decision("C1", keep=True)]}])
+    stats = select_for_article(session, second, article(session), model=MODEL, run_id=None)
+
+    user = second.client.messages.calls[0]["messages"][0]["content"]  # type: ignore[attr-defined]
+    assert "C1 | statement | paragraph P0" in user and "C2" not in user
+    assert stats.candidates_judged == 1 and new.selected
+    assert {c.id: c.selection for c in candidates(session) if c.id in judged} == judged

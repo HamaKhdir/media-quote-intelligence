@@ -40,7 +40,9 @@ jobs:
       - name: Tests
         env:
           QUOTES_DATABASE_URL: "sqlite://"
-        run: uv run pytest -q --cov=quotes --cov-report=term-missing:skip-covered
+        run: uv run pytest -q --cov=quotes --cov-branch --cov-report=term-missing:skip-covered
+      - name: Verification code is fully tested (100% line and branch coverage)
+        run: uv run coverage report --include="src/quotes/verify/*" --fail-under=100
 
   migrations:
     name: Migrations on Postgres
@@ -96,7 +98,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false  # only runs uvx; nothing worth caching
+      # The audit installs the pinned versions, so it must use the project's Python.
       - name: Known vulnerabilities in runtime dependencies (pip-audit)
         run: |
           uv export --locked --no-dev --no-hashes --no-emit-project --format requirements-txt > /tmp/requirements.txt
-          uvx pip-audit --strict -r /tmp/requirements.txt
+          uvx --python 3.12 pip-audit --strict -r /tmp/requirements.txt

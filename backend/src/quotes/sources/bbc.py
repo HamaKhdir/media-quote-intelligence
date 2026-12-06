@@ -141,7 +141,10 @@ class BBCAdapter:
         return bool(ARTICLE_PATH.match(url))
 
     def publication_for(self, url: str, section: str | None) -> str:
-        return f"BBC News - {section}" if section else "BBC News"
+        if not section:
+            return "BBC News"
+        # Sections such as "BBC Verify" are BBC brands in their own right.
+        return section if section.startswith("BBC ") else f"BBC News - {section}"
 
 
 def parse_topic_page(html: str, via: str) -> list[DiscoveredItem]:

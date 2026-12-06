@@ -17,6 +17,7 @@ import enum
 from datetime import UTC, datetime
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -37,6 +38,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # JSONB on Postgres, plain JSON elsewhere (keeps unit tests DB-agnostic).
 JsonType = JSON().with_variant(JSONB(), "postgresql")
+# pgvector on Postgres, a JSON list elsewhere. No fixed dimension: the vector
+# size depends on the embedding model, which is stored next to each vector.
+VectorType = Vector().with_variant(JSON(none_as_null=True), "sqlite")
 
 
 class UtcDateTime(TypeDecorator[datetime]):
@@ -78,6 +82,7 @@ class RunType(enum.StrEnum):
     daily = "daily"
     backfill = "backfill"
     new_source = "new_source"
+    maintenance = "maintenance"  # e.g. re-deriving metadata from stored snapshots
 
 
 class RunStatus(enum.StrEnum):
@@ -89,6 +94,14 @@ class RunStatus(enum.StrEnum):
 class QuoteType(enum.StrEnum):
     direct = "direct"  # found by code between quotation marks
     key_statement = "key_statement"  # a numbered sentence selected by the LLM
+
+
+class ClaimType(enum.StrEnum):
+    status = "status"  # the state of something: "talks have stalled"
+    figure = "figure"  # a number: "400 drones were shot down"
+    forecast = "forecast"  # an expectation: "talks will start next week"
+    event = "event"  # something that happened: "the dam was destroyed"
+    position = "position"  # a stance: "Ukraine will not cede territory"
 
 
 class QuoteStatus(enum.StrEnum):
@@ -149,6 +162,9 @@ class Article(Base):
     paragraphs: Mapped[list[str]] = mapped_column(JsonType)
     fetched_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
+    # Extractor versions that have scanned this article for candidates, e.g.
+    # "q1+s1". A newer extractor rescans and adds only the spans it is first to find.
+    candidates_version: Mapped[str | None] = mapped_column(String(40))
 
     source: Mapped[Source] = relationship()
 
@@ -167,7 +183,7 @@ class QuoteCandidate(Base):
     char_start: Mapped[int] = mapped_column(Integer)
     char_end: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
-    kind: Mapped[str] = mapped_column(String(20))  # full | partial | open
+    kind: Mapped[str] = mapped_column(String(20))  # full | partial | open | statement
     word_count: Mapped[int] = mapped_column(Integer)
     speaker_guess: Mapped[str | None] = mapped_column(String(300))
     attribution_verb: Mapped[str | None] = mapped_column(String(50))
@@ -236,7 +252,36 @@ class Quote(Base):
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
     status: Mapped[QuoteStatus] = mapped_column(Enum(QuoteStatus, name="quote_status"))
     verification: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    # The same claim by the same speaker, reported earlier in another article.
+    # Kept for audit and shown as "Also reported in", never as a second quote.
+    duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
     last_verified_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class Claim(Base):
+    """What a quote asserts, in a structured form: the basis for obsolescence.
+
+    Written by the LLM, never shown as quote text. Code owns the quote link,
+    the as-of date (the article's publication date) and the topic key format.
+    """
+
+    __tablename__ = "claims"
+    __table_args__ = (UniqueConstraint("quote_id", name="uq_claim_quote"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"))
+    subject: Mapped[str] = mapped_column(String(300))  # "US-Russia peace talks"
+    topic_key: Mapped[str] = mapped_column(String(150), index=True)  # "peace_initiatives.status"
+    claim_type: Mapped[ClaimType] = mapped_column(Enum(ClaimType, name="claim_type"))
+    value: Mapped[str] = mapped_column(Text)  # "to start next week"
+    as_of: Mapped[datetime] = _ts()
+    embedding: Mapped[list[float] | None] = mapped_column(VectorType)
+    embedding_model: Mapped[str | None] = mapped_column(String(100))
+    # Claims about the same matter share a cluster, named after its first claim's
+    # id. NULL means "not grouped yet" (or re-embedded since).
+    cluster_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
 
 
 class Report(Base):

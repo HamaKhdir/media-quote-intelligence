@@ -42,11 +42,22 @@ class Settings(BaseSettings):
     llm_select_model: str = "claude-haiku-5-5"
     daily_llm_budget_usd: float = 1.00
 
+    # Embeddings for claims: a small local model, no API key or cost.
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+
     @property
     def snapshots_dir(self) -> Path:
         """Raw HTML snapshots (audit trail). Never committed to git."""
         path = self.data_dir if self.data_dir.is_absolute() else BACKEND_DIR / self.data_dir
         path = path.resolve() / "snapshots"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def models_dir(self) -> Path:
+        """Downloaded embedding models (a cache, never committed)."""
+        path = self.data_dir if self.data_dir.is_absolute() else BACKEND_DIR / self.data_dir
+        path = path.resolve() / "models"
         path.mkdir(parents=True, exist_ok=True)
         return path
 

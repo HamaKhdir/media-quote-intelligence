@@ -16,9 +16,13 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 |---|---|---|
 | Find articles | **code** | RSS, news sitemaps and editor-curated topic pages, filtered by versioned regex rules ([`config/relevance_rules.yaml`](config/relevance_rules.yaml)). Every inclusion records the rules it matched. |
 | Find quotes | **code** | Every span between double quotation marks, with its paragraph and character offsets, plus a guessed speaker from attribution verbs. |
+| Find key statements | **code** | Whole sentences of reported speech without quotation marks ("Peskov said Moscow was ready for talks"), split with pysbd and kept only when an attribution verb names a speaker. Shown in the report as *Reported:*, never as a quote. |
 | Judge quotes | **LLM** | Sees the candidates as `C1..Cn` and returns decisions **by ID only**. A JSON schema restricts the IDs to that article's list. |
 | Write the quote | **code** | Copies the text from the candidate. The model's speaker is kept only if that exact string occurs in the article. |
-| Verify | **code** | V1: exact substring of the stored paragraph **and** of the raw HTML snapshot. V2: single paragraph. V5: complete, well-formed metadata. V10: speaker known. |
+| Verify | **code** | Ten deterministic checks ([`checks.py`](backend/src/quotes/verify/checks.py), 100% line and branch coverage enforced in CI): V1 exact substring of the stored paragraph **and** of the raw HTML snapshot, V2 single paragraph, V3 no ellipsis stitching, V4 speaker named near the quote, V5 complete metadata, V6 date sanity, V7 canonical URL on the source's own domain, V8 length and cleanliness, V9 no duplicates, V10 speaker known. |
+| Summarise claims | **LLM** | One structured claim per verified quote (subject, topic key, type, value), again by local ID only. Claims are metadata for grouping and obsolescence, never shown as quote text. Code sets the as-of date (the article's publication date) and normalises the key. |
+| Embed claims | **code** | A small local model ([fastembed](https://github.com/qdrant/fastembed), `bge-small-en-v1.5`, no API key, no cost) turns each claim into a vector stored with pgvector, behind a port so a hosted provider can replace it. |
+| Group claims | **code** | Each new claim joins the cluster of its nearest claim, or starts one (clusters feed obsolescence). A quote is a **duplicate** only when a kept quote has the same speaker, comes from a different article and is within a cosine distance of 0.15, a threshold chosen by labelling every close pair in the live data. Duplicates are kept for audit and shown once, as *Also reported in*. Decisions are never reversed. |
 | Report | **code** | Deterministic Markdown. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
 
 This separation is an architectural rule, not just a convention: [import-linter](backend/pyproject.toml) fails CI if `quotes.verify` or `quotes.report.render` ever imports `quotes.llm`.
@@ -42,6 +46,8 @@ From the S1 live runs (Claude Haiku 5.5 for selection, `effort: low`):
 | Per article | ≈ $0.001 (≈ 3.8k input, 1.2k output tokens) |
 | 28 articles, 237 candidates | $0.026 |
 | Full daily run (8 new articles) | 52 s, $0.005 |
+| Key statements for 28 articles (158 candidates, 49 verified) | $0.021 |
+| Claims for 113 verified quotes (24 articles) | $0.015 |
 
 Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, request ID). A daily budget guard stops the pipeline *before* spending once the limit is reached, and identical requests are replayed from the database at no cost.
 
@@ -55,11 +61,15 @@ docker compose up -d db           # Postgres 16 + pgvector, bound to 127.0.0.1 o
 cd backend
 uv sync
 uv run alembic upgrade head
-uv run quotes run-daily           # collect → candidates → select → verify → report
+uv run quotes run-daily           # collect → candidates → select → verify → claims → report
 uv run quotes serve               # dashboard on http://127.0.0.1:8000
 ```
 
 Each step can also run on its own: `quotes collect`, `extract-candidates`, `select`, `promote`, `report`. Every step is idempotent, and every run is recorded in the `runs` table, failures included.
+
+The first `quotes claims` run downloads the embedding model (about 65 MB) into `data/models/`; later runs work offline.
+
+`quotes refresh-metadata` re-derives publication names from the stored raw HTML snapshots when the parser improves (no network; idempotent; recorded as a `maintenance` run).
 
 ## Database
 
@@ -68,6 +78,8 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - `quotes`: the brief's required fields (quote ID, text, source ID and name, publication date, article name and link, extraction date) are `NOT NULL`, so empty metadata is impossible at the database level. Each quote also stores speaker, role, offsets, topic tags, the article's content hash, the LLM call that selected it and the result of every check.
 - `articles`: the parsed article plus a content-addressed raw HTML snapshot path and the relevance rules it matched.
 - `quote_candidates`: everything code found, including what the LLM rejected and why.
+- `claims`: one structured claim per verified quote, its embedding (pgvector), the embedding model that produced it and its cluster; a model change re-embeds and regroups every claim rather than mixing incomparable vectors.
+- `quotes.duplicate_of_id`: links a quote to the kept quote that makes the same claim, so nothing is deleted.
 - `llm_calls`, `runs`, `reports`: the audit trail.
 
 ## Engineering
@@ -83,7 +95,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 |---|---|
 | S0 ✅ | Source access spike |
 | S1 ✅ | Walking skeleton (this) |
-| S2 | Depth: key statements (non-quoted sentences, selected by ID), full V1–V10 checks, publication names |
+| S2 🚧 | Depth: full V1–V10 checks ✅, publication names ✅, key statements ✅, claims and embeddings ✅, claim-level dedup ✅ |
 | S3 | Deployment with invite-only authentication |
 | S4 | Backfill from 1 Oct 2026, additional sources, user-selected periods |
 | S5 | Full report: claim-based obsolescence, LLM section summaries, "new since yesterday" |

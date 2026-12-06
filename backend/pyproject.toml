@@ -3,7 +3,7 @@ name = "quotes"
 version = "0.1.0"
 description = "Hallucination-proof media quote intelligence: deterministic extraction, LLM reasoning, full provenance."
 authors = [{ name = "Hama Khdir Hama" }]
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     # Configuration & logging
     "pydantic>=2.9",
@@ -29,6 +29,9 @@ dependencies = [
     "uvicorn[standard]>=0.55.0",
     "markdown>=3.11.4",
     "nh3>=0.3.8",
+    "pysbd>=0.3.4",
+    "pgvector>=0.4",
+    "fastembed>=0.7",
 ]
 
 [project.scripts]
@@ -71,7 +74,8 @@ plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 # Third-party libraries without type hints.
-module = ["feedparser.*", "trafilatura.*", "extruct.*", "protego.*", "lxml.*"]
+module = ["feedparser.*", "trafilatura.*", "extruct.*", "protego.*", "lxml.*", "pysbd.*",
+          "pgvector.*", "fastembed.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -89,3 +93,12 @@ name = "Deterministic layers never import the LLM layer"
 type = "forbidden"
 source_modules = ["quotes.verify", "quotes.report.render"]
 forbidden_modules = ["quotes.llm"]
+
+[tool.uv]
+# Development happens on an Intel Mac and production on Linux: resolve only
+# package versions that publish wheels for both (newer onnxruntime releases
+# no longer ship Intel-macOS wheels).
+required-environments = [
+    "sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]

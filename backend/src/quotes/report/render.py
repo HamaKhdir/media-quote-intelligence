@@ -59,6 +59,9 @@ class QuoteView:
     article_title: str
     article_url: str
     topic_tags: tuple[str, ...]
+    is_statement: bool = False  # reported speech: never shown in quotation marks
+    # (title, url) of other articles that reported the same claim by the same speaker
+    also_reported: tuple[tuple[str, str], ...] = ()
 
 
 def section_for(tags: tuple[str, ...]) -> str:
@@ -69,16 +72,26 @@ def section_for(tags: tuple[str, ...]) -> str:
     return FALLBACK_SECTION
 
 
+def _body(q: QuoteView) -> str:
+    # A key statement is the journalist's sentence, not the speaker's words,
+    # so it is labelled and never wrapped in quotation marks.
+    return f"*Reported:* {escape_md(q.text)}" if q.is_statement else f'"{escape_md(q.text)}"'
+
+
 def _quote_line(q: QuoteView) -> str:
     who = escape_md(q.speaker or "Unattributed")
     if q.speaker_role and q.speaker_role not in (q.speaker or ""):
         who += f", {escape_md(q.speaker_role)}"
     published = q.published_at.astimezone(LONDON).strftime("%Y-%m-%d")
     publication = f" · Publication: {escape_md(q.publication)}" if q.publication else ""
+    also = ""
+    if q.also_reported:
+        links = ", ".join(f"[{escape_md(title)}]({url})" for title, url in q.also_reported)
+        also = f" · Also reported in: {links}"
     return (
-        f'- "{escape_md(q.text)}" — **{who}** · Source: {escape_md(q.source_name)}'
+        f"- {_body(q)} — **{who}** · Source: {escape_md(q.source_name)}"
         f"{publication} · Published: {published} · "
-        f"[{escape_md(q.article_title)}]({q.article_url}) `Q{q.quote_id}`"
+        f"[{escape_md(q.article_title)}]({q.article_url}){also} `Q{q.quote_id}`"
     )
 
 
@@ -87,11 +100,13 @@ def render_report(
 ) -> str:
     sources = sorted({q.source_name for q in quotes})
     articles = {q.article_url for q in quotes}
+    statements = sum(q.is_statement for q in quotes)
     lines = [
         f"# {REPORT_TITLE} — {period_start:%d %b %Y} to {period_end:%d %b %Y}",
         "",
         f"_Generated {generated_at.astimezone(LONDON):%Y-%m-%d %H:%M} Europe/London · "
-        f"{len(quotes)} verified quotes from {len(articles)} articles · "
+        f"{len(quotes) - statements} verified quotes and {statements} key statements "
+        f"from {len(articles)} articles · "
         f"sources: {', '.join(sources) or 'none'}_",
         "",
     ]
@@ -117,4 +132,8 @@ def render_report(
 def missing_quotes(markdown: str, quotes: list[QuoteView]) -> list[int]:
     """Return IDs of quotes whose exact text does not appear in the rendered report."""
     plain = unescape_md(markdown)
-    return [q.quote_id for q in quotes if f'"{q.text}"' not in plain]
+
+    def shown(q: QuoteView) -> str:
+        return f"*Reported:* {q.text}" if q.is_statement else f'"{q.text}"'
+
+    return [q.quote_id for q in quotes if shown(q) not in plain]
