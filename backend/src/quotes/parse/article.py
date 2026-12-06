@@ -1,9 +1,11 @@
 """Article parsing: metadata from JSON-LD, body text from trafilatura.
 
 Metadata is read only from the publisher's own structured data
-(schema.org NewsArticle in JSON-LD). If the publication date is missing we
-refuse the article rather than guess: the brief forbids empty or incorrect
-metadata, and an LLM must never be asked to "find" a date.
+(schema.org NewsArticle in JSON-LD; for the section, the Open Graph
+article:section meta tag when JSON-LD has none, as on live BBC pages).
+If the publication date is missing we refuse the article rather than
+guess: the brief forbids empty or incorrect metadata, and an LLM must
+never be asked to "find" a date.
 """
 
 from __future__ import annotations
@@ -79,6 +81,22 @@ def _canonical_link(html: str) -> str | None:
     return str(hrefs[0]) if hrefs else None
 
 
+def _section(node: dict[str, Any], html: str) -> str | None:
+    value = node.get("articleSection")
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if not (isinstance(value, str) and value.strip()):
+        tree = lxml_html.fromstring(html)
+        metas = tree.xpath('//meta[@property="article:section"]/@content')
+        value = str(metas[0]) if metas else None
+    return value.strip() if value and value.strip() else None
+
+
+def parse_section(html: str, url: str) -> str | None:
+    """Only the section, for re-deriving metadata from a stored snapshot."""
+    return _section(_find_news_node(html, url), html)
+
+
 def extract_paragraphs(html: str, boilerplate: list[re.Pattern[str]]) -> list[str]:
     """Body paragraphs with inline formatting kept as Markdown (bold/italic/links).
 
@@ -119,16 +137,13 @@ def parse_article(
         raise ParseError("JSON-LD has no valid timezone-aware datePublished")
 
     paragraphs = extract_paragraphs(html, boilerplate or [])
-    section = node.get("articleSection")
     return ParsedArticle(
         title=title,
         published_at=published,
         modified_at=_parse_dt(node.get("dateModified")),
         authors=_authors(node),
         canonical_url=_canonical_link(html),
-        section=str(section[0] if isinstance(section, list) and section else section)
-        if section
-        else None,
+        section=_section(node, html),
         paragraphs=paragraphs,
         text="\n\n".join(paragraphs),
     )

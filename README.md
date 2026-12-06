@@ -18,7 +18,7 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 | Find quotes | **code** | Every span between double quotation marks, with its paragraph and character offsets, plus a guessed speaker from attribution verbs. |
 | Judge quotes | **LLM** | Sees the candidates as `C1..Cn` and returns decisions **by ID only**. A JSON schema restricts the IDs to that article's list. |
 | Write the quote | **code** | Copies the text from the candidate. The model's speaker is kept only if that exact string occurs in the article. |
-| Verify | **code** | V1: exact substring of the stored paragraph **and** of the raw HTML snapshot. V2: single paragraph. V5: complete, well-formed metadata. V10: speaker known. |
+| Verify | **code** | Ten deterministic checks ([`checks.py`](backend/src/quotes/verify/checks.py), 100% line and branch coverage enforced in CI): V1 exact substring of the stored paragraph **and** of the raw HTML snapshot, V2 single paragraph, V3 no ellipsis stitching, V4 speaker named near the quote, V5 complete metadata, V6 date sanity, V7 canonical URL on the source's own domain, V8 length and cleanliness, V9 no duplicates, V10 speaker known. |
 | Report | **code** | Deterministic Markdown. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
 
 This separation is an architectural rule, not just a convention: [import-linter](backend/pyproject.toml) fails CI if `quotes.verify` or `quotes.report.render` ever imports `quotes.llm`.
@@ -60,6 +60,8 @@ uv run quotes serve               # dashboard on http://127.0.0.1:8000
 ```
 
 Each step can also run on its own: `quotes collect`, `extract-candidates`, `select`, `promote`, `report`. Every step is idempotent, and every run is recorded in the `runs` table, failures included.
+
+`quotes refresh-metadata` re-derives publication names from the stored raw HTML snapshots when the parser improves (no network; idempotent; recorded as a `maintenance` run).
 
 ## Database
 

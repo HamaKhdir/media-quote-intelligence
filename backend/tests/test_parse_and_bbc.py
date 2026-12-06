@@ -96,3 +96,47 @@ def test_topic_page_without_state_raises() -> None:
 )
 def test_only_text_articles_are_collected(url: str, ok: bool) -> None:
     assert BBCAdapter().is_article_url(url) is ok
+
+
+# ---------------------------------------------------------------- section ---
+
+
+def _without_json_ld_section(html: str) -> str:
+    out = html.replace('"articleSection": "Europe",', "")
+    assert out != html, "fixture changed: update this helper"
+    return out
+
+
+def test_section_falls_back_to_open_graph_meta(article_html: str) -> None:
+    # Live BBC pages have no articleSection in JSON-LD, only the meta tag.
+    html = _without_json_ld_section(article_html).replace(
+        "</head>", '<meta property="article:section" content=" World "/></head>'
+    )
+    assert parse_article(html, URL, boilerplate=BOILERPLATE).section == "World"
+
+
+def test_json_ld_section_wins_over_meta(article_html: str) -> None:
+    html = article_html.replace(
+        "</head>", '<meta property="article:section" content="World"/></head>'
+    )
+    assert parse_article(html, URL, boilerplate=BOILERPLATE).section == "Europe"
+
+
+@pytest.mark.parametrize("meta", ["", '<meta property="article:section" content="  "/>'])
+def test_section_is_none_when_absent_or_blank(article_html: str, meta: str) -> None:
+    html = _without_json_ld_section(article_html).replace("</head>", meta + "</head>")
+    assert parse_article(html, URL, boilerplate=BOILERPLATE).section is None
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [
+        ("Europe", "BBC News - Europe"),
+        ("Essex", "BBC News - Essex"),
+        ("BBC Verify", "BBC Verify"),  # already a BBC brand: no "BBC News - BBC Verify"
+        ("BBC InDepth", "BBC InDepth"),
+        (None, "BBC News"),
+    ],
+)
+def test_bbc_publication_name(section: str | None, expected: str) -> None:
+    assert BBCAdapter().publication_for(URL, section) == expected

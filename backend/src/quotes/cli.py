@@ -21,6 +21,7 @@ from quotes.logging import configure_logging, get_logger
 from quotes.pipeline.candidates import extract_pending
 from quotes.pipeline.collect import collect
 from quotes.pipeline.promote import promote_pending
+from quotes.pipeline.refresh import refresh_publications
 from quotes.pipeline.report import build_report
 from quotes.pipeline.runs import RunHandle, tracked_run
 from quotes.select.quotes import select_pending
@@ -132,6 +133,19 @@ def report_cmd() -> None:
     """Write today's 14-day Markdown report from verified quotes."""
     with tracked_run(RunType.daily, {"step": "report"}) as run:
         typer.echo(f"run {run.id}: {step_report(run, get_settings())}")
+
+
+@app.command("refresh-metadata")
+def refresh_metadata_cmd() -> None:
+    """Re-derive publication names from stored snapshots (no network, idempotent)."""
+    settings = get_settings()
+    with tracked_run(RunType.maintenance, {"task": "refresh_publications"}) as run:
+        with session_scope() as session:
+            stats = refresh_publications(
+                session, adapter=BBCAdapter(), snapshots_dir=settings.snapshots_dir
+            ).as_dict()
+        run.stats["refresh"] = stats
+    typer.echo(stats)
 
 
 @app.command("run-daily")

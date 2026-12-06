@@ -78,6 +78,7 @@ class RunType(enum.StrEnum):
     daily = "daily"
     backfill = "backfill"
     new_source = "new_source"
+    maintenance = "maintenance"  # e.g. re-deriving metadata from stored snapshots
 
 
 class RunStatus(enum.StrEnum):
