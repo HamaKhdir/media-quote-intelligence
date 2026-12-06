@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -35,16 +36,41 @@ def window(today: date) -> tuple[date, date, datetime, datetime]:
     return start_day, today, start, end
 
 
-def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteView]:
-    rows = session.scalars(
+def _also_reported(session: Session, quotes: list[Quote]) -> dict[int, list[tuple[str, str]]]:
+    """Other articles that carried each kept quote's claim, oldest first."""
+    if not quotes:
+        return {}
+    by_id = {q.id: q for q in quotes}
+    duplicates = session.scalars(
         select(Quote)
-        .where(
-            Quote.status == QuoteStatus.verified,
-            Quote.publication_date >= start,
-            Quote.publication_date < end,
-        )
-        .order_by(Quote.id)
+        .where(Quote.duplicate_of_id.in_(by_id), Quote.status == QuoteStatus.verified)
+        .order_by(Quote.publication_date, Quote.id)
     )
+    links: dict[int, list[tuple[str, str]]] = {}
+    for dup in duplicates:
+        kept = by_id[cast(int, dup.duplicate_of_id)]  # non-NULL: matched by the query
+        found = links.setdefault(kept.id, [])
+        link = (dup.article_title, dup.article_url)
+        if dup.article_url != kept.article_url and link not in found:
+            found.append(link)
+    return links
+
+
+def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteView]:
+    """Verified quotes of the window, each claim once (duplicates become links)."""
+    rows = list(
+        session.scalars(
+            select(Quote)
+            .where(
+                Quote.status == QuoteStatus.verified,
+                Quote.duplicate_of_id.is_(None),
+                Quote.publication_date >= start,
+                Quote.publication_date < end,
+            )
+            .order_by(Quote.id)
+        )
+    )
+    also = _also_reported(session, rows)
     return [
         QuoteView(
             quote_id=q.id,
@@ -58,6 +84,7 @@ def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteV
             article_url=q.article_url,
             topic_tags=tuple(q.topic_tags),
             is_statement=q.quote_type == QuoteType.key_statement,
+            also_reported=tuple(also.get(q.id, [])),
         )
         for q in rows
     ]

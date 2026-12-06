@@ -252,6 +252,9 @@ class Quote(Base):
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
     status: Mapped[QuoteStatus] = mapped_column(Enum(QuoteStatus, name="quote_status"))
     verification: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    # The same claim by the same speaker, reported earlier in another article.
+    # Kept for audit and shown as "Also reported in", never as a second quote.
+    duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
     last_verified_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
@@ -274,6 +277,9 @@ class Claim(Base):
     as_of: Mapped[datetime] = _ts()
     embedding: Mapped[list[float] | None] = mapped_column(VectorType)
     embedding_model: Mapped[str | None] = mapped_column(String(100))
+    # Claims about the same matter share a cluster, named after its first claim's
+    # id. NULL means "not grouped yet" (or re-embedded since).
+    cluster_id: Mapped[int | None] = mapped_column(Integer, index=True)
     llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
 

@@ -60,6 +60,8 @@ class QuoteView:
     article_url: str
     topic_tags: tuple[str, ...]
     is_statement: bool = False  # reported speech: never shown in quotation marks
+    # (title, url) of other articles that reported the same claim by the same speaker
+    also_reported: tuple[tuple[str, str], ...] = ()
 
 
 def section_for(tags: tuple[str, ...]) -> str:
@@ -82,10 +84,14 @@ def _quote_line(q: QuoteView) -> str:
         who += f", {escape_md(q.speaker_role)}"
     published = q.published_at.astimezone(LONDON).strftime("%Y-%m-%d")
     publication = f" · Publication: {escape_md(q.publication)}" if q.publication else ""
+    also = ""
+    if q.also_reported:
+        links = ", ".join(f"[{escape_md(title)}]({url})" for title, url in q.also_reported)
+        also = f" · Also reported in: {links}"
     return (
         f"- {_body(q)} — **{who}** · Source: {escape_md(q.source_name)}"
         f"{publication} · Published: {published} · "
-        f"[{escape_md(q.article_title)}]({q.article_url}) `Q{q.quote_id}`"
+        f"[{escape_md(q.article_title)}]({q.article_url}){also} `Q{q.quote_id}`"
     )
 
 

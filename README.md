@@ -22,6 +22,7 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 | Verify | **code** | Ten deterministic checks ([`checks.py`](backend/src/quotes/verify/checks.py), 100% line and branch coverage enforced in CI): V1 exact substring of the stored paragraph **and** of the raw HTML snapshot, V2 single paragraph, V3 no ellipsis stitching, V4 speaker named near the quote, V5 complete metadata, V6 date sanity, V7 canonical URL on the source's own domain, V8 length and cleanliness, V9 no duplicates, V10 speaker known. |
 | Summarise claims | **LLM** | One structured claim per verified quote (subject, topic key, type, value), again by local ID only. Claims are metadata for grouping and obsolescence, never shown as quote text. Code sets the as-of date (the article's publication date) and normalises the key. |
 | Embed claims | **code** | A small local model ([fastembed](https://github.com/qdrant/fastembed), `bge-small-en-v1.5`, no API key, no cost) turns each claim into a vector stored with pgvector, behind a port so a hosted provider can replace it. |
+| Group claims | **code** | Each new claim joins the cluster of its nearest claim, or starts one (clusters feed obsolescence). A quote is a **duplicate** only when a kept quote has the same speaker, comes from a different article and is within a cosine distance of 0.15, a threshold chosen by labelling every close pair in the live data. Duplicates are kept for audit and shown once, as *Also reported in*. Decisions are never reversed. |
 | Report | **code** | Deterministic Markdown. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
 
 This separation is an architectural rule, not just a convention: [import-linter](backend/pyproject.toml) fails CI if `quotes.verify` or `quotes.report.render` ever imports `quotes.llm`.
@@ -77,7 +78,8 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - `quotes`: the brief's required fields (quote ID, text, source ID and name, publication date, article name and link, extraction date) are `NOT NULL`, so empty metadata is impossible at the database level. Each quote also stores speaker, role, offsets, topic tags, the article's content hash, the LLM call that selected it and the result of every check.
 - `articles`: the parsed article plus a content-addressed raw HTML snapshot path and the relevance rules it matched.
 - `quote_candidates`: everything code found, including what the LLM rejected and why.
-- `claims`: one structured claim per verified quote, its embedding (pgvector) and the embedding model that produced it; a model change re-embeds every claim rather than mixing incomparable vectors.
+- `claims`: one structured claim per verified quote, its embedding (pgvector), the embedding model that produced it and its cluster; a model change re-embeds and regroups every claim rather than mixing incomparable vectors.
+- `quotes.duplicate_of_id`: links a quote to the kept quote that makes the same claim, so nothing is deleted.
 - `llm_calls`, `runs`, `reports`: the audit trail.
 
 ## Engineering
@@ -93,7 +95,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 |---|---|
 | S0 ✅ | Source access spike |
 | S1 ✅ | Walking skeleton (this) |
-| S2 🚧 | Depth: full V1–V10 checks ✅, publication names ✅, key statements ✅, claims and embeddings ✅, claim-level dedup |
+| S2 🚧 | Depth: full V1–V10 checks ✅, publication names ✅, key statements ✅, claims and embeddings ✅, claim-level dedup ✅ |
 | S3 | Deployment with invite-only authentication |
 | S4 | Backfill from 1 Oct 2026, additional sources, user-selected periods |
 | S5 | Full report: claim-based obsolescence, LLM section summaries, "new since yesterday" |

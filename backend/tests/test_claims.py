@@ -241,3 +241,12 @@ def test_embedding_is_idempotent_until_the_model_changes(session: Session) -> No
     assert embed_pending(session, FakeEmbedder()).embedded == 0
     # A different model makes old vectors incomparable, so all are redone.
     assert embed_pending(session, FakeEmbedder("fake:v2")).embedded == 2
+
+
+def test_re_embedding_clears_the_cluster(session: Session) -> None:
+    _two_claims(session)
+    embed_pending(session, FakeEmbedder())
+    for c in claims(session):
+        c.cluster_id = c.id
+    embed_pending(session, FakeEmbedder("fake:v2"))
+    assert [c.cluster_id for c in claims(session)] == [None, None]

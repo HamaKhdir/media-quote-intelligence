@@ -81,6 +81,7 @@ def embed_pending(session: Session, embedder: Embedder, *, batch_size: int = 64)
         for claim, vector in zip(batch, vectors, strict=True):
             claim.embedding = vector
             claim.embedding_model = embedder.name
+            claim.cluster_id = None  # clusters depend on the vectors: regroup
     session.flush()
     stats = EmbedStats(embedded=len(pending))
     log.info("claims_embedded", model=embedder.name, **stats.as_dict())

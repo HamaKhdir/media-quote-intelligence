@@ -11,6 +11,7 @@ from typing import Any
 
 import typer
 
+from quotes.claims.dedup import group_pending
 from quotes.claims.embed import FastEmbedder, embed_pending
 from quotes.claims.extract import extract_pending_claims
 from quotes.config import Settings, get_settings
@@ -100,7 +101,8 @@ def step_claims(run: RunHandle, settings: Settings) -> dict[str, Any]:
     embedder = FastEmbedder(settings.embedding_model, cache_dir=settings.models_dir)
     with session_scope() as session:
         embedded = embed_pending(session, embedder).as_dict()
-    stats = {**extracted, **embedded}
+        grouped = group_pending(session, model=embedder.name).as_dict()
+    stats = {**extracted, **embedded, **grouped}
     run.stats["claims"] = stats
     return stats
 
@@ -146,7 +148,7 @@ def promote_cmd() -> None:
 
 @app.command("claims")
 def claims_cmd() -> None:
-    """Write a structured claim for each new verified quote (LLM), then embed it (local)."""
+    """Claim per new verified quote (LLM), then embed, cluster and dedup (local, no LLM)."""
     with tracked_run(RunType.daily, {"step": "claims"}) as run:
         typer.echo(f"run {run.id}: {step_claims(run, get_settings())}")
 
