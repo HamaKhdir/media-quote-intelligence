@@ -22,7 +22,8 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 | Verify | **code** | Ten deterministic checks ([`checks.py`](backend/src/quotes/verify/checks.py), 100% line and branch coverage enforced in CI): V1 exact substring of the stored paragraph **and** of the raw HTML snapshot, V2 single paragraph, V3 no ellipsis stitching, V4 speaker named near the quote, V5 complete metadata, V6 date sanity, V7 canonical URL on the source's own domain, V8 length and cleanliness, V9 no duplicates, V10 speaker known. |
 | Summarise claims | **LLM** | One structured claim per verified quote (subject, topic key, type, value), again by local ID only. Claims are metadata for grouping and obsolescence, never shown as quote text. Code sets the as-of date (the article's publication date) and normalises the key. |
 | Embed claims | **code** | A small local model ([fastembed](https://github.com/qdrant/fastembed), `bge-small-en-v1.5`, no API key, no cost) turns each claim into a vector stored with pgvector, behind a port so a hosted provider can replace it. |
-| Group claims | **code** | Each new claim joins the cluster of its nearest claim, or starts one (clusters feed obsolescence). A quote is a **duplicate** only when a kept quote has the same speaker, comes from a different article and is within a cosine distance of 0.15, a threshold chosen by labelling every close pair in the live data. Duplicates are kept for audit and shown once, as *Also reported in*. Decisions are never reversed. |
+| Group claims | **code** | Each new claim joins the cluster of its nearest claim, or starts one (clusters feed obsolescence). Duplicate *candidates* are kept quotes with the same speaker, from a different article, within cosine distance 0.15. Near-verbatim text (one outlet's transcript of another's) is a duplicate at once. |
+| Judge duplicates | **LLM** | The remaining candidate pairs (at most three per quote) go to Haiku as `P1..Pn`, reason first and then a yes/no verdict. Every pair, verdict and call is stored in `duplicate_checks`. Duplicates are kept for audit and shown once, as *Also reported in*. |
 | Report | **code** | Deterministic Markdown. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
 
 This separation is an architectural rule, not just a convention: [import-linter](backend/pyproject.toml) fails CI if `quotes.verify` or `quotes.report.render` ever imports `quotes.llm`.
@@ -31,7 +32,7 @@ This separation is an architectural rule, not just a convention: [import-linter]
 
 | Source | Status |
 |---|---|
-| BBC News | ✅ In use. robots.txt allows it; discovery via RSS, news sitemap and topic pages. |
+| BBC News | ✅ In use. robots.txt allows it; discovery via RSS, news sitemap and topic pages; backfill via topic-page pagination. Text articles only: live pages and videos are not parsed yet. |
 | Reuters | ⏸ Not collected. Reuters' robots.txt prohibits automated collection without written consent. The adapter will target a licensed feed. Details: [`docs/spikes/S0-source-access.md`](docs/spikes/S0-source-access.md). |
 | The Guardian, ISW | Planned (S4) as additional authoritative sources. |
 
@@ -48,6 +49,8 @@ From the S1 live runs (Claude Haiku 5.5 for selection, `effort: low`):
 | Full daily run (8 new articles) | 52 s, $0.005 |
 | Key statements for 28 articles (158 candidates, 49 verified) | $0.021 |
 | Claims for 113 verified quotes (24 articles) | $0.015 |
+| Backfill 1 Oct – 6 Dec: 143 articles, 1,898 candidates, 721 verified quotes and their claims | $0.25 |
+| Judging 114 duplicate candidate pairs | $0.007 |
 
 Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, request ID). A daily budget guard stops the pipeline *before* spending once the limit is reached, and identical requests are replayed from the database at no cost.
 
@@ -69,6 +72,8 @@ Each step can also run on its own: `quotes collect`, `extract-candidates`, `sele
 
 The first `quotes claims` run downloads the embedding model (about 65 MB) into `data/models/`; later runs work offline.
 
+`quotes backfill --since 2026-10-01 [--until YYYY-MM-DD]` collects any past period (London days, inclusive) through the same steps as the daily run. Discovery walks BBC's editor-curated topic pages back in time and stops at the first page with nothing listed inside the period. Each article is kept only if its own JSON-LD publication date falls in the window. Re-running is safe: stored articles are skipped and judged candidates are never sent to the LLM again. Each backfill writes a coverage report (`data/reports/backfill/`) with articles and verified quotes per day, and names every day without articles together with how many items the topic pages listed for it.
+
 `quotes refresh-metadata` re-derives publication names from the stored raw HTML snapshots when the parser improves (no network; idempotent; recorded as a `maintenance` run).
 
 ## Database
@@ -79,7 +84,8 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - `articles`: the parsed article plus a content-addressed raw HTML snapshot path and the relevance rules it matched.
 - `quote_candidates`: everything code found, including what the LLM rejected and why.
 - `claims`: one structured claim per verified quote, its embedding (pgvector), the embedding model that produced it and its cluster; a model change re-embeds and regroups every claim rather than mixing incomparable vectors.
-- `quotes.duplicate_of_id`: links a quote to the kept quote that makes the same claim, so nothing is deleted.
+- `quotes.duplicate_of_id` and `duplicate_method` (`text` or `llm`): link a quote to the kept quote that reports the same remark, so nothing is deleted.
+- `duplicate_checks`: every candidate pair the LLM judged, with its verdict, reason and call.
 - `llm_calls`, `runs`, `reports`: the audit trail.
 
 ## Engineering
@@ -94,13 +100,13 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | Slice | Content |
 |---|---|
 | S0 ✅ | Source access spike |
-| S1 ✅ | Walking skeleton (this) |
-| S2 🚧 | Depth: full V1–V10 checks ✅, publication names ✅, key statements ✅, claims and embeddings ✅, claim-level dedup ✅ |
-| S3 | Deployment with invite-only authentication |
-| S4 | Backfill from 1 Oct 2026, additional sources, user-selected periods |
+| S1 ✅ | Walking skeleton |
+| S2 ✅ | Depth: full V1–V10 checks, publication names, key statements, claims and embeddings, claim-level dedup |
+| S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
 | S5 | Full report: claim-based obsolescence, LLM section summaries, "new since yesterday" |
 | S6 | Dashboard: reports, logs, database access, roles |
 | S7 | Evaluation against a hand-labelled gold set |
+| S3 | Deployment with invite-only authentication (moved to the end: not required by the brief) |
 | S8–S10 | Extras, hardening, documentation |
 
 ---

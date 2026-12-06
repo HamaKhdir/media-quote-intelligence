@@ -14,12 +14,13 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from quotes.claims.dedup import Thresholds, group_pending, same_speaker
+from quotes.claims.dedup import Thresholds, group_pending, near_verbatim, same_speaker
 from quotes.db.models import (
     Article,
     Base,
     Claim,
     ClaimType,
+    DuplicateCheck,
     Quote,
     QuoteStatus,
     QuoteType,
@@ -34,6 +35,7 @@ from quotes.report.render import QuoteView, render_report
 MODEL = "fake:v1"
 LIMITS = Thresholds(duplicate=0.15, cluster=0.30)
 DAY = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+SAME = "Russia will never win this war against a free and independent Ukraine"
 
 
 def vec(degrees: float) -> list[float]:
@@ -82,11 +84,12 @@ class World:
         day: int = 0,
         statement: bool = False,
         model: str = MODEL,
+        text: str = SAME,
     ) -> Quote:
         art = self.article(article)
         published = DAY + timedelta(days=day)
         q = Quote(
-            text=f"quote {article} {speaker} {degrees} {day}",
+            text=text,
             source_id=self.src.id,
             source_name="Test News",
             publication_date=published,
@@ -215,6 +218,72 @@ def test_a_duplicate_points_to_the_nearest_kept_quote(world: World) -> None:
     assert third.duplicate_of_id == nearer.duplicate_of_id  # only kept quotes are targets
 
 
+# ----------------------------------------------------- text rule and review ---
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        (  # one is a fragment of the other
+            "the only thing worse than the war that currently exists is a war that spreads",
+            "The only thing worse than the war that currently exists is a war that spreads "
+            "into other countries, is a war that starts to impact other countries,",
+            True,
+        ),
+        (  # small wording differences between two outlets' transcripts
+            "Peace will come when Putin is convinced there is a stalemate, that he cannot "
+            "advance any further,",
+            "Peace will be achieved when Putin will be convinced that there is a stalemate... "
+            "that he cannot advance anymore",
+            True,
+        ),
+        (  # two different remarks on one topic
+            "Zelensky doesn't know what he's talking about,",
+            "time for Ukraine to get a new president",
+            False,
+        ),
+        ("This is unacceptable", "This is unacceptable", False),  # too short to be sure
+    ],
+)
+def test_near_verbatim_text(a: str, b: str, expected: bool) -> None:
+    assert near_verbatim(a, b) is expected
+    assert near_verbatim(b, a) is expected
+
+
+def test_close_claims_with_different_words_are_sent_for_review(world: World) -> None:
+    first = world.quote(
+        "a", "Donald Trump", 0, text="Zelensky doesn't know what he's talking about"
+    )
+    later = world.quote(
+        "b", "Donald Trump", 5, day=1, text="It is time for Ukraine to get a new president"
+    )
+    stats = group(world)
+
+    assert later.duplicate_of_id is None  # undecided until the review
+    check = world.s.scalars(select(DuplicateCheck)).one()
+    assert (check.quote_id, check.candidate_id, check.verdict) == (later.id, first.id, None)
+    assert check.distance == pytest.approx(1 - math.cos(math.radians(5)))
+    assert stats["reviews"] == 1 and stats["duplicates"] == 0
+
+
+def test_at_most_three_candidates_are_reviewed_per_quote(world: World) -> None:
+    remarks = [
+        "We will make a deal very soon, believe me",
+        "Sanctions on Moscow could be lifted next spring",
+        "Kyiv must hold elections before any agreement",
+        "Europe should pay far more for its own defence",
+        "Both leaders hate each other and that is the problem",
+    ]
+    for n, remark in enumerate(remarks):
+        world.quote(f"a{n}", "Donald Trump", n, text=remark)
+    world.quote("z", "Donald Trump", 2.5, day=1, text="a completely different sentence on talks")
+    group(world)
+    last = world.s.scalars(select(Quote).order_by(Quote.id.desc())).first()
+    assert last is not None
+    checks = world.s.scalars(select(DuplicateCheck).where(DuplicateCheck.quote_id == last.id))
+    assert len(list(checks)) == 3
+
+
 # --------------------------------------------------------------- clusters ---
 
 
@@ -231,7 +300,7 @@ def test_clusters_join_the_nearest_claim_or_start_a_new_one(world: World) -> Non
 def test_grouping_is_incremental_and_idempotent(world: World) -> None:
     world.quote("a", "Marco Rubio", 0)
     group(world)
-    assert group(world) == {"claims": 0, "new_clusters": 0, "duplicates": 0}
+    assert group(world) == {"claims": 0, "new_clusters": 0, "duplicates": 0, "reviews": 0}
 
 
 def test_claims_from_another_embedding_model_are_ignored(world: World) -> None:
