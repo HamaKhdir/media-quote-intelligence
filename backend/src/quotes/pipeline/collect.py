@@ -33,6 +33,7 @@ class CollectStats:
     already_stored: int = 0
     fetched: int = 0
     stored: int = 0
+    outside_window: int = 0  # backfill only: published outside the requested dates
     failed: dict[str, int] = field(default_factory=dict)
 
     def fail(self, reason: str) -> None:
@@ -88,11 +89,20 @@ def collect(
     scorer: RelevanceScorer,
     run: Run,
     limit: int | None = None,
+    discovered: list[DiscoveredItem] | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> CollectStats:
+    """Store relevant new articles.
+
+    `discovered` defaults to the adapter's daily channels. A backfill passes
+    its own items and a [start, end) `window`: only articles whose JSON-LD
+    publication date falls inside it are stored.
+    """
     stats = CollectStats()
     source = ensure_source(session, adapter.info)
 
-    discovered = adapter.discover_daily(fetcher)
+    if discovered is None:
+        discovered = adapter.discover_daily(fetcher)
     stats.discovered = len(discovered)
     candidates = select_relevant(discovered, adapter, scorer)
     stats.unique_articles = len(candidates)
@@ -104,6 +114,11 @@ def collect(
     )
     todo = [(i, r) for i, r in relevant if i.url not in known]
     stats.already_stored = len(relevant) - len(todo)
+    if window is not None:
+        # Listed before the window means published before it: no fetch needed.
+        listed_early = [(i, r) for i, r in todo if i.listed_at and i.listed_at < window[0]]
+        stats.outside_window += len(listed_early)
+        todo = [pair for pair in todo if pair not in listed_early]
     if limit is not None:
         todo = todo[:limit]
 
@@ -124,6 +139,11 @@ def collect(
         except ParseError as exc:
             stats.fail("parse_error")
             bound.warning("collect.parse_failed", error=str(exc))
+            continue
+
+        if window is not None and not window[0] <= parsed.published_at < window[1]:
+            stats.outside_window += 1
+            bound.info("collect.skip", reason="outside_window", published=str(parsed.published_at))
             continue
 
         article = Article(

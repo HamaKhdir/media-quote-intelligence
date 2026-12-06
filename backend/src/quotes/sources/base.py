@@ -40,6 +40,10 @@ class SourceAdapter(Protocol):
         """Recent articles for the daily run (deterministic channels only)."""
         ...
 
+    def discover_since(self, fetcher: Fetcher, since: datetime) -> list[DiscoveredItem]:
+        """Older articles for a backfill: everything listed at or after `since`."""
+        ...
+
     def is_article_url(self, url: str) -> bool:
         """True for article pages we can parse (filters out video, sport, live...)."""
         ...

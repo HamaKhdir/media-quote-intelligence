@@ -7,13 +7,15 @@ articles, candidates or quotes produced by earlier ones.
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import UTC, date, datetime
+from typing import Annotated, Any
 
 import typer
 
-from quotes.claims.dedup import group_pending
+from quotes.claims.dedup import group_pending, reset_grouping
 from quotes.claims.embed import FastEmbedder, embed_pending
 from quotes.claims.extract import extract_pending_claims
+from quotes.claims.judge import judge_pending
 from quotes.config import Settings, get_settings
 from quotes.db import session_scope
 from quotes.db.models import Run, RunType
@@ -21,15 +23,24 @@ from quotes.discovery.relevance import default_scorer
 from quotes.fetch.http import Fetcher
 from quotes.llm.client import LlmClient
 from quotes.logging import configure_logging, get_logger
+from quotes.pipeline.backfill import (
+    day_coverage,
+    listed_per_day,
+    london_window,
+    render_coverage,
+    stored_urls,
+)
 from quotes.pipeline.candidates import extract_pending
 from quotes.pipeline.collect import collect
 from quotes.pipeline.promote import promote_pending
 from quotes.pipeline.refresh import refresh_publications
 from quotes.pipeline.report import build_report
 from quotes.pipeline.runs import RunHandle, tracked_run
+from quotes.report.render import LONDON
 from quotes.select.quotes import select_pending
 from quotes.sources.bbc import BBCAdapter
 
+DATE_FORMATS = ["%Y-%m-%d"]
 app = typer.Typer(help="Media quote intelligence pipeline.", no_args_is_help=True)
 log = get_logger(__name__)
 
@@ -42,21 +53,22 @@ def _setup(pretty: bool = typer.Option(False, help="Human-readable logs instead 
 # ------------------------------------------------------------------ steps ---
 
 
-def _llm(settings: Settings) -> LlmClient:
+def _llm(settings: Settings, budget_usd: float | None = None) -> LlmClient:
     key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else None
-    return LlmClient(key, daily_budget_usd=settings.daily_llm_budget_usd)
+    return LlmClient(key, daily_budget_usd=budget_usd or settings.daily_llm_budget_usd)
+
+
+def _fetcher(settings: Settings) -> Fetcher:
+    return Fetcher(
+        user_agent=settings.user_agent,
+        snapshots_dir=settings.snapshots_dir,
+        timeout_s=settings.http_timeout_s,
+        per_host_delay_s=settings.per_host_delay_s,
+    )
 
 
 def step_collect(run: RunHandle, settings: Settings, limit: int) -> dict[str, Any]:
-    with (
-        Fetcher(
-            user_agent=settings.user_agent,
-            snapshots_dir=settings.snapshots_dir,
-            timeout_s=settings.http_timeout_s,
-            per_host_delay_s=settings.per_host_delay_s,
-        ) as fetcher,
-        session_scope() as session,
-    ):
+    with _fetcher(settings) as fetcher, session_scope() as session:
         stats = collect(
             session,
             adapter=BBCAdapter(),
@@ -69,6 +81,28 @@ def step_collect(run: RunHandle, settings: Settings, limit: int) -> dict[str, An
     return stats
 
 
+def step_collect_period(
+    run: RunHandle, settings: Settings, since: date, until: date, limit: int | None
+) -> dict[date, set[str]]:
+    """Backfill discovery and collection; returns items listed per day (for coverage)."""
+    window = london_window(since, until)
+    adapter = BBCAdapter()
+    with _fetcher(settings) as fetcher, session_scope() as session:
+        discovered = adapter.discover_since(fetcher, window[0])
+        stats = collect(
+            session,
+            adapter=adapter,
+            fetcher=fetcher,
+            scorer=default_scorer(),
+            run=session.get_one(Run, run.id),
+            limit=limit,
+            discovered=discovered,
+            window=window,
+        ).as_dict()
+    run.stats["collect"] = stats
+    return listed_per_day(discovered)
+
+
 def step_candidates(run: RunHandle) -> dict[str, Any]:
     with session_scope() as session:
         stats = extract_pending(session).as_dict()
@@ -76,10 +110,16 @@ def step_candidates(run: RunHandle) -> dict[str, Any]:
     return stats
 
 
-def step_select(run: RunHandle, settings: Settings, limit: int) -> dict[str, Any]:
+def step_select(
+    run: RunHandle, settings: Settings, limit: int | None, budget_usd: float | None = None
+) -> dict[str, Any]:
     with session_scope() as session:
         stats = select_pending(
-            session, _llm(settings), model=settings.llm_select_model, run_id=run.id, limit=limit
+            session,
+            _llm(settings, budget_usd),
+            model=settings.llm_select_model,
+            run_id=run.id,
+            limit=limit,
         ).as_dict()
     run.stats["select"] = stats
     return stats
@@ -92,17 +132,23 @@ def step_promote(run: RunHandle, settings: Settings) -> dict[str, Any]:
     return stats.as_dict()
 
 
-def step_claims(run: RunHandle, settings: Settings) -> dict[str, Any]:
+def step_claims(
+    run: RunHandle, settings: Settings, budget_usd: float | None = None
+) -> dict[str, Any]:
     # Two commits: claims paid for are kept even if embedding fails afterwards.
     with session_scope() as session:
         extracted = extract_pending_claims(
-            session, _llm(settings), model=settings.llm_select_model, run_id=run.id
+            session, _llm(settings, budget_usd), model=settings.llm_select_model, run_id=run.id
         ).as_dict()
     embedder = FastEmbedder(settings.embedding_model, cache_dir=settings.models_dir)
     with session_scope() as session:
         embedded = embed_pending(session, embedder).as_dict()
         grouped = group_pending(session, model=embedder.name).as_dict()
-    stats = {**extracted, **embedded, **grouped}
+    with session_scope() as session:
+        judged = judge_pending(
+            session, _llm(settings, budget_usd), model=settings.llm_select_model, run_id=run.id
+        ).as_dict()
+    stats = {**extracted, **embedded, **grouped, "judge": judged}
     run.stats["claims"] = stats
     return stats
 
@@ -158,6 +204,71 @@ def report_cmd() -> None:
     """Write today's 14-day Markdown report from verified quotes."""
     with tracked_run(RunType.daily, {"step": "report"}) as run:
         typer.echo(f"run {run.id}: {step_report(run, get_settings())}")
+
+
+@app.command("backfill")
+def backfill_cmd(
+    since: Annotated[
+        datetime, typer.Option(formats=DATE_FORMATS, help="First day, e.g. 2026-10-01.")
+    ],
+    until: Annotated[
+        datetime | None,
+        typer.Option(formats=DATE_FORMATS, help="Last day (default: today, London)."),
+    ] = None,
+    limit: Annotated[int | None, typer.Option(help="Maximum new articles to fetch.")] = None,
+    budget_usd: Annotated[
+        float | None,
+        typer.Option(help="LLM budget for today, if a backfill needs more than the default."),
+    ] = None,
+) -> None:
+    """Collect a past period (London days, inclusive), then write a coverage report."""
+    settings = get_settings()
+    first = since.date()
+    last = until.date() if until else datetime.now(UTC).astimezone(LONDON).date()
+    if last < first:
+        raise typer.BadParameter("--until is before --since")
+    params = {"since": str(first), "until": str(last), "limit": limit, "budget_usd": budget_usd}
+    with tracked_run(RunType.backfill, params) as run:
+        listed = step_collect_period(run, settings, first, last, limit)
+        step_candidates(run)
+        step_select(run, settings, None, budget_usd)
+        step_promote(run, settings)
+        step_claims(run, settings, budget_usd)
+        with session_scope() as session:
+            rows = day_coverage(session, first, last)
+            stored = stored_urls(session)
+        folder = settings.reports_dir / "backfill"
+        folder.mkdir(exist_ok=True)
+        path = folder / f"{first:%Y-%m-%d}_to_{last:%Y-%m-%d}.md"
+        path.write_text(render_coverage(rows, listed=listed, stored=stored), encoding="utf-8")
+        run.stats["coverage"] = {
+            "file": str(path.relative_to(settings.reports_dir)),
+            "days": len(rows),
+            "days_without_articles": sum(r.articles == 0 for r in rows),
+        }
+    for name, stats in run.stats.items():
+        typer.echo(f"{name:>10}: {stats}")
+    typer.echo(f"run {run.id} succeeded")
+
+
+@app.command("regroup")
+def regroup_cmd(
+    reason: Annotated[str, typer.Option(help="Why the grouping rules changed (recorded).")],
+    budget_usd: Annotated[float | None, typer.Option(help="LLM budget for today.")] = None,
+) -> None:
+    """Maintenance: clear clusters and duplicates, then group and judge again.
+
+    Only for when the grouping rules change: it reverses earlier duplicate
+    decisions on purpose, so it is recorded as a maintenance run with a reason.
+    """
+    settings = get_settings()
+    params = {"task": "regroup", "reason": reason}
+    with tracked_run(RunType.maintenance, params) as run:
+        with session_scope() as session:
+            run.stats["reset"] = reset_grouping(session)
+        run.stats["claims"] = step_claims(run, settings, budget_usd)
+    for name, stats in run.stats.items():
+        typer.echo(f"{name:>10}: {stats}")
 
 
 @app.command("refresh-metadata")

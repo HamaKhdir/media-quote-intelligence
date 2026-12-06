@@ -255,6 +255,7 @@ class Quote(Base):
     # The same claim by the same speaker, reported earlier in another article.
     # Kept for audit and shown as "Also reported in", never as a second quote.
     duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
+    duplicate_method: Mapped[str | None] = mapped_column(String(10))  # text | llm
     last_verified_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
@@ -280,6 +281,26 @@ class Claim(Base):
     # Claims about the same matter share a cluster, named after its first claim's
     # id. NULL means "not grouped yet" (or re-embedded since).
     cluster_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
+
+
+class DuplicateCheck(Base):
+    """A pair code found close but not near-verbatim, judged by the LLM.
+
+    `candidate_id` is the earlier, kept quote; `verdict` is NULL until judged.
+    Every pair considered is kept, with the call that judged it.
+    """
+
+    __tablename__ = "duplicate_checks"
+    __table_args__ = (UniqueConstraint("quote_id", "candidate_id", name="uq_duplicate_pair"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)
+    candidate_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"))
+    distance: Mapped[float] = mapped_column(Float)
+    verdict: Mapped[bool | None] = mapped_column(Boolean)
+    reason: Mapped[str | None] = mapped_column(Text)
     llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
 

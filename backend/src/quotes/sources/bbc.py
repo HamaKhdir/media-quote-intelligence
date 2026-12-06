@@ -32,6 +32,10 @@ TOPICS = {
     "topic:ukraine": "https://www.bbc.co.uk/news/topics/cx1m7zg0gzdt",
 }
 
+# BBC serves at most 42 topic pages (24 items each); "War in Ukraine" page 42
+# reaches October 2025 (spike S0). The cap also bounds a runaway loop.
+MAX_TOPIC_PAGES = 42
+
 SITEMAP_NS = {
     "sm": "http://www.sitemaps.org/schemas/sitemap/0.9",
     "news": "http://www.google.com/schemas/sitemap-news/0.9",
@@ -134,6 +138,31 @@ class BBCAdapter:
         """One page of an editor-curated topic (used daily for page 1, and for backfill)."""
         html = fetcher.get(f"{base}?page={page}", snapshot=False).text
         return parse_topic_page(html, via)
+
+    def discover_since(self, fetcher: Fetcher, since: datetime) -> list[DiscoveredItem]:
+        """Backfill: walk each topic's pages back until nothing is newer than `since`.
+
+        Topic pages list stories by `lastPublished`, newest first. A story is
+        never last published before it was first published, so a page whose
+        every dated item is older than `since` holds nothing from the window,
+        and neither do the pages after it. Items whose date cannot be read are
+        kept: the article's own JSON-LD date decides later.
+        """
+        items: list[DiscoveredItem] = []
+        for via, base in TOPICS.items():
+            pages = 0
+            try:
+                for page in range(1, MAX_TOPIC_PAGES + 1):
+                    pages = page
+                    found = self.topic_page(fetcher, via, base, page=page)
+                    fresh = [i for i in found if i.listed_at is None or i.listed_at >= since]
+                    items.extend(fresh)
+                    if not fresh:
+                        break
+            except (FetchError, ValueError) as exc:
+                log.warning("discovery.topic_failed", source="bbc", topic=via, error=str(exc))
+            log.info("discovery.topic_walked", source="bbc", topic=via, pages=pages)
+        return items
 
     # -------------------------------------------------------------- helpers ---
 
