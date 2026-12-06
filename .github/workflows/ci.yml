@@ -40,7 +40,9 @@ jobs:
       - name: Tests
         env:
           QUOTES_DATABASE_URL: "sqlite://"
-        run: uv run pytest -q --cov=quotes --cov-report=term-missing:skip-covered
+        run: uv run pytest -q --cov=quotes --cov-branch --cov-report=term-missing:skip-covered
+      - name: Verification code is fully tested (100% line and branch coverage)
+        run: uv run coverage report --include="src/quotes/verify/*" --fail-under=100
 
   migrations:
     name: Migrations on Postgres

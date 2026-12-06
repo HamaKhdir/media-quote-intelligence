@@ -24,7 +24,7 @@ from quotes.db.models import (
     Source,
 )
 from quotes.pipeline.candidates import extract_pending
-from quotes.pipeline.promote import promote_pending
+from quotes.pipeline.promote import promote_pending, seen_quotes
 from quotes.pipeline.report import build_report, window
 from quotes.report.render import (
     QuoteView,
@@ -35,9 +35,11 @@ from quotes.report.render import (
     unescape_md,
 )
 from quotes.verify.checks import (
+    dedup_key,
     v1_exact_substring,
     v2_single_paragraph,
     v5_metadata,
+    v9_not_duplicate,
     v10_speaker_known,
 )
 
@@ -255,7 +257,7 @@ def db(tmp_path: Path) -> Iterator[tuple[Session, Path]]:
             "speaker_role": "Defence Minister",
             "topic_tags": ["war_intensity"],
         }
-        c2.selection = {"speaker": None, "topic_tags": ["peace_initiatives"]}  # fails V10
+        c2.selection = {"speaker": None, "topic_tags": ["peace_initiatives"]}  # fails V4, V10
         s.flush()
         yield s, snapshots
 
@@ -264,7 +266,7 @@ def test_promote_stores_verified_and_records_rejected(db: tuple[Session, Path]) 
     session, snapshots = db
     run_id = session.scalars(select(Run.id)).one()
     stats = promote_pending(session, snapshots_dir=snapshots, run_id=run_id)
-    assert stats.verified == 1 and stats.rejected == {"V10": 1}
+    assert stats.verified == 1 and stats.rejected == {"V4": 1, "V10": 1}
 
     quote = session.scalars(select(Quote)).one()
     assert quote.text == "We will defend every metre of our land,"
@@ -331,3 +333,14 @@ def test_raw_markdown_is_downloadable_byte_for_byte(client: TestClient, tmp_path
 @pytest.mark.parametrize("name", ["..%2F..%2Fetc%2Fpasswd", "2026-13-99x", "latest"])
 def test_report_names_cannot_escape_the_reports_directory(client: TestClient, name: str) -> None:
     assert client.get(f"/reports/{name}").status_code == 404
+
+
+def test_seen_quotes_feeds_v9_with_stored_quotes(db: tuple[Session, Path]) -> None:
+    session, snapshots = db
+    run_id = session.scalars(select(Run.id)).one()
+    promote_pending(session, snapshots_dir=snapshots, run_id=run_id)
+    quote = session.scalars(select(Quote)).one()
+    seen = seen_quotes(session)
+    assert seen == {dedup_key(quote.text): quote.id}
+    # The same words with different case and spacing are caught as a duplicate.
+    assert not v9_not_duplicate("  we will DEFEND every metre of our land ", seen).ok
