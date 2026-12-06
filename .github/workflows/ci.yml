@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "spike/**"]
+  pull_request:
+
+# Least privilege: CI only needs to read the code.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  quality:
+    name: Lint, types, architecture, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Install (locked)
+        run: uv sync --locked
+      - name: Ruff lint
+        run: uv run ruff check src tests
+      - name: Ruff format
+        run: uv run ruff format --check src tests
+      - name: Mypy (strict)
+        run: uv run mypy src
+      - name: Import contracts (verification never imports the LLM)
+        run: uv run lint-imports
+      - name: Tests
+        env:
+          QUOTES_DATABASE_URL: "sqlite://"
+        run: uv run pytest -q --cov=quotes --cov-report=term-missing:skip-covered
+
+  migrations:
+    name: Migrations on Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: quotes
+          POSTGRES_PASSWORD: ci-only-throwaway
+          POSTGRES_DB: quotes
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U quotes" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      QUOTES_DATABASE_URL: postgresql+psycopg://quotes:ci-only-throwaway@localhost:5432/quotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          # Both jobs resolve the same lockfile, so they share one cache key.
+          # Only the "quality" job saves it; this job just restores it, which
+          # avoids a race between two jobs writing the same key.
+          save-cache: false
+      - run: uv sync --locked
+      - name: Upgrade to head
+        run: uv run alembic upgrade head
+      - name: Models match the migrations
+        run: uv run alembic check
+      - name: Downgrade to base and back (migrations are reversible)
+        run: uv run alembic downgrade base && uv run alembic upgrade head
+
+  security:
+    name: Secrets and dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # scan the full history, not just the last commit
+      # The official gitleaks image, pinned to a release. Running it directly
+      # avoids a wrapper action that still targets a deprecated Node runtime.
+      # --redact keeps any finding's secret value out of the CI log.
+      - name: Gitleaks (no secrets in the repository or its history)
+        working-directory: .
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --redact --verbose --exit-code 1
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false  # only runs uvx; nothing worth caching
+      - name: Known vulnerabilities in runtime dependencies (pip-audit)
+        run: |
+          uv export --locked --no-dev --no-hashes --no-emit-project --format requirements-txt > /tmp/requirements.txt
+          uvx pip-audit --strict -r /tmp/requirements.txt

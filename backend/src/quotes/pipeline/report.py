@@ -1,0 +1,94 @@
+"""Report step: verified quotes of the rolling 14-day window -> Markdown file.
+
+After rendering, a self-check proves that every quote appears byte-for-byte
+in the file; a report that fails it is never written. The file's sha256 and
+the list of quote IDs are stored, so any report can be audited later.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from quotes.db.models import Quote, QuoteStatus, Report
+from quotes.logging import get_logger
+from quotes.report.render import LONDON, QuoteView, missing_quotes, render_report
+
+log = get_logger(__name__)
+
+WINDOW_DAYS = 14
+
+
+class ReportIntegrityError(RuntimeError):
+    pass
+
+
+def window(today: date) -> tuple[date, date, datetime, datetime]:
+    """Rolling window of WINDOW_DAYS London calendar days ending today (inclusive)."""
+    start_day = today - timedelta(days=WINDOW_DAYS - 1)
+    start = datetime.combine(start_day, time.min, tzinfo=LONDON)
+    end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=LONDON)
+    return start_day, today, start, end
+
+
+def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteView]:
+    rows = session.scalars(
+        select(Quote)
+        .where(
+            Quote.status == QuoteStatus.verified,
+            Quote.publication_date >= start,
+            Quote.publication_date < end,
+        )
+        .order_by(Quote.id)
+    )
+    return [
+        QuoteView(
+            quote_id=q.id,
+            text=q.text,
+            speaker=q.speaker,
+            speaker_role=q.speaker_role,
+            source_name=q.source_name,
+            publication=q.publication,
+            published_at=q.publication_date,
+            article_title=q.article_title,
+            article_url=q.article_url,
+            topic_tags=tuple(q.topic_tags),
+        )
+        for q in rows
+    ]
+
+
+def build_report(
+    session: Session, *, reports_dir: Path, run_id: int, now: datetime | None = None
+) -> Report:
+    now = now or datetime.now(UTC)
+    today = now.astimezone(LONDON).date()
+    start_day, end_day, start, end = window(today)
+    quotes = load_quotes(session, start, end)
+    markdown = render_report(quotes, period_start=start_day, period_end=end_day, generated_at=now)
+
+    missing = missing_quotes(markdown, quotes)
+    if missing:
+        raise ReportIntegrityError(f"quotes not reproduced verbatim: {missing}")
+
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    path = reports_dir / f"{today:%Y-%m-%d}.md"
+    data = markdown.encode("utf-8")
+    path.write_bytes(data)
+    report = Report(
+        as_of=now,
+        period_start=start,
+        period_end=end,
+        md_path=path.name,  # relative to the reports directory
+        quote_ids=[q.quote_id for q in quotes],
+        sha256=hashlib.sha256(data).hexdigest(),
+        run_id=run_id,
+    )
+    session.add(report)
+    session.flush()
+    log.info("report_written", path=str(path), quotes=len(quotes), report_id=report.id)
+    return report
