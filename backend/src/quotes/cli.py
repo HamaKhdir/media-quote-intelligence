@@ -38,6 +38,7 @@ from quotes.pipeline.collect import collect
 from quotes.pipeline.promote import promote_pending
 from quotes.pipeline.refresh import refresh_publications
 from quotes.pipeline.report import build_report, window
+from quotes.pipeline.reverify import reverify_window
 from quotes.pipeline.runs import RunHandle, tracked_run
 from quotes.report.render import LONDON
 from quotes.select.quotes import select_pending
@@ -177,6 +178,17 @@ def step_obsolescence(
     return stats
 
 
+def step_reverify(run: RunHandle, settings: Settings) -> dict[str, Any]:
+    """Download the window's articles again and withdraw quotes that are gone."""
+    _, _, start, end = window(datetime.now(UTC).astimezone(LONDON).date())
+    with _fetcher(settings) as fetcher, session_scope() as session:
+        stats = reverify_window(
+            session, fetcher=fetcher, start=start, end=end, run_id=run.id
+        ).as_dict()
+    run.stats["reverify"] = stats
+    return stats
+
+
 def step_report(
     run: RunHandle, settings: Settings, *, budget_usd: float | None = None
 ) -> dict[str, Any]:
@@ -254,6 +266,13 @@ def obsolescence_cmd(
             run, get_settings(), all_history=all_history, budget_usd=budget_usd
         )
         typer.echo(f"run {run.id}: {stats}")
+
+
+@app.command("reverify")
+def reverify_cmd() -> None:
+    """Check that every quote of the 14-day window is still in its article."""
+    with tracked_run(RunType.daily, {"step": "reverify"}) as run:
+        typer.echo(f"run {run.id}: {step_reverify(run, get_settings())}")
 
 
 @app.command("report")
@@ -346,7 +365,7 @@ def run_daily_cmd(
     limit: int = typer.Option(30, help="Maximum new articles to fetch."),
     select_limit: int = typer.Option(50, help="Maximum articles to send to the LLM."),
 ) -> None:
-    """Daily pipeline: collect, candidates, select, verify, claims, obsolescence, report."""
+    """Daily pipeline, from collecting new articles to writing the report."""
     settings = get_settings()
     params = {"step": "all", "limit": limit, "select_limit": select_limit}
     with tracked_run(RunType.daily, params) as run:
@@ -355,6 +374,7 @@ def run_daily_cmd(
         step_select(run, settings, select_limit)
         step_promote(run, settings)
         step_claims(run, settings)
+        step_reverify(run, settings)
         step_obsolescence(run, settings)
         step_report(run, settings)
     for name, stats in run.stats.items():

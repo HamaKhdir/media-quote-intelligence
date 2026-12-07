@@ -24,6 +24,7 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 | Embed claims | **code** | A small local model ([fastembed](https://github.com/qdrant/fastembed), `bge-small-en-v1.5`, no API key, no cost) turns each claim into a vector stored with pgvector, behind a port so a hosted provider can replace it. |
 | Group claims | **code** | Each new claim joins the cluster of its nearest claim, or starts one (a "related quotes" marker only; clusters chain too easily to decide anything). Duplicate *candidates* are kept quotes with the same speaker, from a different article, within cosine distance 0.15. Near-verbatim text (one outlet's transcript of another's) is a duplicate at once. |
 | Judge duplicates | **LLM** | The remaining candidate pairs (at most three per quote) go to Haiku as `P1..Pn`, reason first and then a yes/no verdict. Every pair, verdict and call is stored in `duplicate_checks`. Duplicates are kept for audit and shown once, as *Also reported in*. |
+| Re-verify | **code** | Every article with quotes in the 14-day window is downloaded again and each quote is checked against the page as it is now, with the same exact-text test as V1. A quote that is gone becomes `withdrawn` and leaves the report; it is never deleted, and the page without it is kept as evidence. A failed download withdraws nothing, and neither does a page that has lost most of its quotes at once, which is far more likely a consent wall or an error page than an edit. Live: 27 articles, 124 quotes, all still published, 35 seconds. |
 | Find what may be outdated | **code** | Each shown quote whose claim can expire (a status, figure, forecast or position, never an event) is paired with up to five quotes published on a later London day within cosine distance 0.20. |
 | Judge obsolescence | **LLM** | Haiku answers one question per pair `P1..Pn`, reason first: does the newer quote make the older one no longer current? Code refuses any "yes" whose newer quote is not shown or not from a later day. A superseded quote stays in the database, linked to the quote that overtook it, and leaves the report. |
 | Summarise sections | **LLM, checked by code and by a second LLM call** | One or two sentences per section on what its quotes mean together. The writer sees only that section's quotes as `Q1..Qn` and names the ones it rests on. Code then refuses any text with more than two sentences, quotation marks, or a figure or name that is missing from those quotes. Text that passes goes to a checker call that lists every claim with the quotes that support it; code prints the summary only if every claim is marked supported and names a quote. A refused summary is retried with the reasons, three attempts at most, and otherwise the section says no summary is available. A place and its adjective count as one name (France, French). On the live report 6 of 7 sections got a summary; the seventh was refused three times for generalising from one Baltic state to all three. The checks prefer no summary to a doubtful one. |
@@ -69,7 +70,7 @@ docker compose up -d db           # Postgres 16 + pgvector, bound to 127.0.0.1 o
 cd backend
 uv sync
 uv run alembic upgrade head
-uv run quotes run-daily           # collect → candidates → select → verify → claims → obsolescence → report
+uv run quotes run-daily           # collect → candidates → select → verify → claims → re-verify → obsolescence → report
 uv run quotes serve               # dashboard on http://127.0.0.1:8000
 ```
 
@@ -93,6 +94,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - `duplicate_checks`: every candidate pair the LLM judged, with its verdict, reason and call.
 - `quotes.superseded_by_id`: the newer quote that made this one obsolete. It is never cleared, so earlier reports stay consistent.
 - `obsolescence_checks`: every older/newer pair the LLM judged, with its distance, verdict, reason and call.
+- `reverifications`: every later download of an article made to check its quotes, with the outcome and the hash of the page as it was then.
 - `section_summaries`: each report section's summary, the quotes it rests on, the writer and checker calls, and, for a refused one, what the model wrote and why it was refused.
 - `llm_calls`, `runs`, `reports`: the audit trail.
 
@@ -111,7 +113,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S1 ✅ | Walking skeleton |
 | S2 ✅ | Depth: full V1–V10 checks, publication names, key statements, claims and embeddings, claim-level dedup |
 | S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
-| S5 🚧 | Full report: claim-based obsolescence ✅, LLM section summaries ✅, "new since yesterday" ✅, re-verification, rebuild as of a past day |
+| S5 🚧 | Full report: claim-based obsolescence ✅, LLM section summaries ✅, "new since yesterday" ✅, re-verification ✅, rebuild as of a past day |
 | S6 | Dashboard: reports, logs, database access, roles |
 | S7 | Evaluation against a hand-labelled gold set |
 | S3 | Deployment with invite-only authentication (moved to the end: not required by the brief) |

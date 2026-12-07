@@ -328,6 +328,24 @@ class ObsolescenceCheck(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
 
 
+class Reverification(Base):
+    """One later download of an article to check that its quotes are still in it."""
+
+    __tablename__ = "reverifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"), index=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
+    checked_at: Mapped[datetime] = _ts()
+    # unchanged | confirmed | changed | suspicious | failed
+    outcome: Mapped[str] = mapped_column(String(20), default="failed")
+    quotes_checked: Mapped[int] = mapped_column(Integer, default=0)
+    quotes_missing: Mapped[int] = mapped_column(Integer, default=0)
+    content_sha256: Mapped[str | None] = mapped_column(String(64))
+    snapshot_path: Mapped[str | None] = mapped_column(String(500))  # the page as it was then
+    detail: Mapped[str | None] = mapped_column(Text)
+
+
 class SectionSummary(Base):
     """The LLM-written 1-2 sentences for one section of one report.
 
