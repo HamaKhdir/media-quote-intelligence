@@ -376,6 +376,8 @@ class Report(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     as_of: Mapped[datetime] = _ts()
+    # daily: written on its own day. rebuild: a past day reconstructed later.
+    kind: Mapped[str] = mapped_column(String(10), default="daily", server_default="daily")
     period_start: Mapped[datetime] = _ts()
     period_end: Mapped[datetime] = _ts()
     md_path: Mapped[str] = mapped_column(String(500))

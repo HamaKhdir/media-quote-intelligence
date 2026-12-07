@@ -190,26 +190,32 @@ def step_reverify(run: RunHandle, settings: Settings) -> dict[str, Any]:
 
 
 def step_report(
-    run: RunHandle, settings: Settings, *, budget_usd: float | None = None
+    run: RunHandle,
+    settings: Settings,
+    *,
+    budget_usd: float | None = None,
+    as_of: date | None = None,
+    summaries: bool = True,
 ) -> dict[str, Any]:
     with session_scope() as session:
         report = build_report(
             session,
             reports_dir=settings.reports_dir,
             run_id=run.id,
-            llm=_llm(settings, budget_usd),
+            llm=_llm(settings, budget_usd) if summaries else None,
             model=settings.llm_select_model,
+            as_of=as_of,
         )
-        summaries: dict[str, int] = {}
+        by_status: dict[str, int] = {}
         for status in session.scalars(
             select(SectionSummary.status).where(SectionSummary.report_id == report.id)
         ):
-            summaries[status] = summaries.get(status, 0) + 1
+            by_status[status] = by_status.get(status, 0) + 1
         stats = {
             "report_id": report.id,
             "file": report.md_path,
             "quotes": len(report.quote_ids),
-            "summaries": summaries,
+            "summaries": by_status,
         }
     run.stats["report"] = stats
     return stats
@@ -276,10 +282,26 @@ def reverify_cmd() -> None:
 
 
 @app.command("report")
-def report_cmd() -> None:
-    """Write today's 14-day Markdown report from verified quotes."""
-    with tracked_run(RunType.daily, {"step": "report"}) as run:
-        typer.echo(f"run {run.id}: {step_report(run, get_settings())}")
+def report_cmd(
+    as_of: Annotated[
+        datetime | None,
+        typer.Option(
+            "--as-of", formats=DATE_FORMATS, help="Rebuild the report of this past day instead."
+        ),
+    ] = None,
+    summaries: Annotated[
+        bool, typer.Option(help="Write the LLM section summaries (--no-summaries costs nothing).")
+    ] = True,
+) -> None:
+    """Write today's 14-day Markdown report, or rebuild the report of a past day."""
+    day = as_of.date() if as_of else None
+    if day is not None and day >= datetime.now(UTC).astimezone(LONDON).date():
+        raise typer.BadParameter("--as-of must be a past day; omit it for today's report")
+    run_type = RunType.maintenance if day else RunType.daily
+    params = {"step": "report", "as_of": str(day) if day else None, "summaries": summaries}
+    with tracked_run(run_type, params) as run:
+        stats = step_report(run, get_settings(), as_of=day, summaries=summaries)
+        typer.echo(f"run {run.id}: {stats}")
 
 
 @app.command("backfill")

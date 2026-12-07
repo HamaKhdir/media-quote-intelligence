@@ -35,6 +35,7 @@ from quotes.report.summarise import SectionResult, summarise_sections
 log = get_logger(__name__)
 
 WINDOW_DAYS = 14
+REBUILT_DIR = "rebuilt"
 
 
 class ReportIntegrityError(RuntimeError):
@@ -88,23 +89,98 @@ def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteV
         )
     )
     also = _also_reported(session, rows)
-    return [
-        QuoteView(
-            quote_id=q.id,
-            text=q.text,
-            speaker=q.speaker,
-            speaker_role=q.speaker_role,
-            source_name=q.source_name,
-            publication=q.publication,
-            published_at=q.publication_date,
-            article_title=q.article_title,
-            article_url=q.article_url,
-            topic_tags=tuple(q.topic_tags),
-            is_statement=q.quote_type == QuoteType.key_statement,
-            also_reported=tuple(also.get(q.id, [])),
+    return [_view(q, also.get(q.id, [])) for q in rows]
+
+
+def _view(q: Quote, also: list[tuple[str, str]]) -> QuoteView:
+    return QuoteView(
+        quote_id=q.id,
+        text=q.text,
+        speaker=q.speaker,
+        speaker_role=q.speaker_role,
+        source_name=q.source_name,
+        publication=q.publication,
+        published_at=q.publication_date,
+        article_title=q.article_title,
+        article_url=q.article_url,
+        topic_tags=tuple(q.topic_tags),
+        is_statement=q.quote_type == QuoteType.key_statement,
+        also_reported=tuple(also),
+    )
+
+
+def _withdrawn_after(quote: Quote, moment: datetime) -> bool:
+    """True if the quote was still published at `moment` and withdrawn later."""
+    at = ((quote.verification or {}).get("reverify") or {}).get("at")
+    return (
+        quote.status == QuoteStatus.withdrawn
+        and at is not None
+        and datetime.fromisoformat(at) >= moment
+    )
+
+
+def load_quotes_as_of(session: Session, start: datetime, end: datetime) -> list[QuoteView]:
+    """The window's quotes as a report at `end` would have shown them.
+
+    Built from today's stored decisions, each applied only if the other quote
+    it depends on had been published before `end`:
+    - a quote is superseded only by a newer quote already published;
+    - a quote is a duplicate only of a kept quote already published; when
+      the kept quote came later, the earliest duplicate stands in for it;
+    - a quote withdrawn after `end` was still shown.
+    This is a reconstruction, not a replay: the LLM judged pairs with all of
+    today's quotes in view, and a run on that day might have compared others.
+    """
+    candidates = list(
+        session.scalars(
+            select(Quote)
+            .where(
+                Quote.status.in_([QuoteStatus.verified, QuoteStatus.withdrawn]),
+                Quote.publication_date >= start,
+                Quote.publication_date < end,
+            )
+            .order_by(Quote.publication_date, Quote.id)
         )
-        for q in rows
+    )
+    present = [
+        q for q in candidates if q.status == QuoteStatus.verified or _withdrawn_after(q, end)
     ]
+    others = {q.duplicate_of_id for q in present} | {q.superseded_by_id for q in present}
+    published = dict(
+        session.execute(
+            select(Quote.id, Quote.publication_date).where(Quote.id.in_(others - {None}))
+        ).all()
+    )
+
+    def known(quote_id: int | None) -> bool:
+        return quote_id is not None and published[quote_id] < end
+
+    shown: list[Quote] = []
+    stand_in: dict[int, Quote] = {}  # kept quote not yet published -> its earliest duplicate
+    repeats: dict[int, list[Quote]] = {}  # shown quote ID -> the quotes that repeat it
+    for quote in present:
+        if known(quote.superseded_by_id):
+            continue
+        kept = quote.duplicate_of_id
+        if kept is None:
+            shown.append(quote)
+        elif known(kept):
+            repeats.setdefault(kept, []).append(quote)
+        elif kept in stand_in:
+            repeats.setdefault(stand_in[kept].id, []).append(quote)
+        else:
+            stand_in[kept] = quote
+            shown.append(quote)
+
+    views = []
+    for quote in sorted(shown, key=lambda q: q.id):
+        links: list[tuple[str, str]] = []
+        for dup in repeats.get(quote.id, []):
+            link = (dup.article_title, dup.article_url)
+            if dup.article_url != quote.article_url and link not in links:
+                links.append(link)
+        views.append(_view(quote, links))
+    return views
 
 
 def previous_report(session: Session, today: date) -> Report | None:
@@ -112,7 +188,7 @@ def previous_report(session: Session, today: date) -> Report | None:
     midnight = datetime.combine(today, time.min, tzinfo=LONDON)
     return session.scalars(
         select(Report)
-        .where(Report.as_of < midnight)
+        .where(Report.as_of < midnight, Report.kind == "daily")  # never a rebuilt report
         .order_by(Report.as_of.desc(), Report.id.desc())
     ).first()
 
@@ -174,16 +250,26 @@ def build_report(
     now: datetime | None = None,
     llm: LlmClient | None = None,
     model: str | None = None,
+    as_of: date | None = None,
 ) -> Report:
+    """Write today's report, or rebuild the report of the past day `as_of`.
+
+    A rebuilt report goes to `rebuilt/`, so it can never replace a daily
+    report, and carries no generation time: the same day gives the same bytes.
+    """
     now = now or datetime.now(UTC)
-    today = now.astimezone(LONDON).date()
+    today = as_of or now.astimezone(LONDON).date()
     start_day, end_day, start, end = window(today)
-    quotes = load_quotes(session, start, end)
-    previous = previous_report(session, today)
-    if previous is not None:
-        before = set(previous.quote_ids)
-        quotes = [replace(q, is_new=q.quote_id not in before) for q in quotes]
-    changes = changes_since(session, previous, quotes, start=start, end=end)
+    changes: Changes | None = None
+    if as_of is not None:
+        quotes = load_quotes_as_of(session, start, end)
+    else:
+        quotes = load_quotes(session, start, end)
+        previous = previous_report(session, today)
+        if previous is not None:
+            before = set(previous.quote_ids)
+            quotes = [replace(q, is_new=q.quote_id not in before) for q in quotes]
+        changes = changes_since(session, previous, quotes, start=start, end=end)
     results: list[SectionResult] = []
     if llm is not None and model is not None:
         results = summarise_sections(
@@ -196,21 +282,24 @@ def build_report(
         generated_at=now,
         summaries={r.section: r.text for r in results} if results else None,
         changes=changes,
+        rebuilt=as_of is not None,
     )
 
     missing = missing_quotes(markdown, quotes)
     if missing:
         raise ReportIntegrityError(f"quotes not reproduced verbatim: {missing}")
 
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    path = reports_dir / f"{today:%Y-%m-%d}.md"
+    folder = reports_dir / REBUILT_DIR if as_of is not None else reports_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{today:%Y-%m-%d}.md"
     data = markdown.encode("utf-8")
     path.write_bytes(data)
     report = Report(
-        as_of=now,
+        as_of=end if as_of is not None else now,
+        kind="rebuild" if as_of is not None else "daily",
         period_start=start,
         period_end=end,
-        md_path=path.name,  # relative to the reports directory
+        md_path=str(path.relative_to(reports_dir)),
         quote_ids=[q.quote_id for q in quotes],
         sha256=hashlib.sha256(data).hexdigest(),
         run_id=run_id,

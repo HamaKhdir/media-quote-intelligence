@@ -167,21 +167,34 @@ def render_report(
     generated_at: datetime,
     summaries: Mapping[str, str | None] | None = None,
     changes: Changes | None = None,
+    rebuilt: bool = False,
 ) -> str:
     """Render the report. `summaries` maps a section title to its checked summary,
-    or to None when one was attempted and not accepted; omit it for no summaries."""
+    or to None when one was attempted and not accepted; omit it for no summaries.
+    A rebuilt report of a past day says so and carries no generation time."""
     sources = sorted({q.source_name for q in quotes})
     articles = {q.article_url for q in quotes}
     statements = sum(q.is_statement for q in quotes)
+    stamp = (
+        f"Rebuilt for {period_end:%d %b %Y} from stored data"
+        if rebuilt
+        else f"Generated {generated_at.astimezone(LONDON):%Y-%m-%d %H:%M} Europe/London"
+    )
     lines = [
         f"# {REPORT_TITLE} — {period_start:%d %b %Y} to {period_end:%d %b %Y}",
         "",
-        f"_Generated {generated_at.astimezone(LONDON):%Y-%m-%d %H:%M} Europe/London · "
+        f"_{stamp} · "
         f"{len(quotes) - statements} verified quotes and {statements} key statements "
         f"from {len(articles)} articles · "
         f"sources: {', '.join(sources) or 'none'}_",
         "",
     ]
+    if rebuilt:
+        lines += [
+            "_Duplicates and superseded quotes follow the stored decisions, applied only "
+            "where the other quote had been published by that day._",
+            "",
+        ]
     if changes is not None:
         for line in _change_lines(changes):
             lines += [line, ""]  # a blank line each, so Markdown keeps them apart

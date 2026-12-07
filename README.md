@@ -57,6 +57,7 @@ From the S1 live runs (Claude Haiku 5.5 for selection, `effort: low`):
 | Judging 114 duplicate candidate pairs | $0.007 |
 | Judging 658 obsolescence pairs over the whole history (20 quotes superseded) | $0.048 |
 | Section summaries for one report, written and checked (7 sections, 12 to 24 calls including retries) | $0.005–0.010 |
+| Rebuilding the report of 20 Oct (274 quotes, 8 sections); a second rebuild of the same day | $0.015; $0 |
 
 Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, request ID). A daily budget guard stops the pipeline *before* spending once the limit is reached, and identical requests are replayed from the database at no cost.
 
@@ -71,6 +72,7 @@ cd backend
 uv sync
 uv run alembic upgrade head
 uv run quotes run-daily           # collect → candidates → select → verify → claims → re-verify → obsolescence → report
+uv run quotes report --as-of 2026-10-20   # rebuild the report of a past day (add --no-summaries for no LLM cost)
 uv run quotes serve               # dashboard on http://127.0.0.1:8000
 ```
 
@@ -81,6 +83,14 @@ The first `quotes claims` run downloads the embedding model (about 65 MB) into `
 `quotes backfill --since 2026-10-01 [--until YYYY-MM-DD]` collects any past period (London days, inclusive) through the same steps as the daily run. Discovery walks BBC's editor-curated topic pages back in time and stops at the first page with nothing listed inside the period. Each article is kept only if its own JSON-LD publication date falls in the window. Re-running is safe: stored articles are skipped and judged candidates are never sent to the LLM again. Each backfill writes a coverage report (`data/reports/backfill/`) with articles and verified quotes per day, and names every day without articles together with how many items the topic pages listed for it.
 
 `quotes refresh-metadata` re-derives publication names from the stored raw HTML snapshots when the parser improves (no network; idempotent; recorded as a `maintenance` run).
+
+## Rebuilding a past day
+
+`quotes report --as-of YYYY-MM-DD` rebuilds the 14-day report of any past day from stored data. It covers the brief's optional "user selects a past period" for the report side (the collection side is `quotes backfill`).
+
+- A quote is hidden as superseded or as a duplicate only if the other quote had been published by that day; a quote withdrawn later is still shown. For 20 October this brings back six quotes that later quotes (25 October to 1 December) have since overtaken.
+- The file carries no generation time, so the same day gives the same bytes; a test in CI and a live double run confirm it.
+- It is a reconstruction, not a replay: the stored duplicate and obsolescence verdicts were made with all of today's quotes in view, and a run on that day might have compared other pairs.
 
 ## Database
 
@@ -94,6 +104,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - `duplicate_checks`: every candidate pair the LLM judged, with its verdict, reason and call.
 - `quotes.superseded_by_id`: the newer quote that made this one obsolete. It is never cleared, so earlier reports stay consistent.
 - `obsolescence_checks`: every older/newer pair the LLM judged, with its distance, verdict, reason and call.
+- `reports.kind`: `daily` for a report written on its own day, `rebuild` for a past day reconstructed later. A rebuilt report is written under `rebuilt/` and is never taken for "yesterday's report".
 - `reverifications`: every later download of an article made to check its quotes, with the outcome and the hash of the page as it was then.
 - `section_summaries`: each report section's summary, the quotes it rests on, the writer and checker calls, and, for a refused one, what the model wrote and why it was refused.
 - `llm_calls`, `runs`, `reports`: the audit trail.
@@ -113,7 +124,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S1 ✅ | Walking skeleton |
 | S2 ✅ | Depth: full V1–V10 checks, publication names, key statements, claims and embeddings, claim-level dedup |
 | S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
-| S5 🚧 | Full report: claim-based obsolescence ✅, LLM section summaries ✅, "new since yesterday" ✅, re-verification ✅, rebuild as of a past day |
+| S5 ✅ | Full report: claim-based obsolescence, checked LLM section summaries, "new since yesterday", re-verification, rebuild of any past day |
 | S6 | Dashboard: reports, logs, database access, roles |
 | S7 | Evaluation against a hand-labelled gold set |
 | S3 | Deployment with invite-only authentication (moved to the end: not required by the brief) |
