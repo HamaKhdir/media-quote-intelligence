@@ -65,6 +65,47 @@ class QuoteView:
     is_statement: bool = False  # reported speech: never shown in quotation marks
     # (title, url) of other articles that reported the same claim by the same speaker
     also_reported: tuple[tuple[str, str], ...] = ()
+    is_new: bool = False  # not in the report of the previous day
+
+
+@dataclass(frozen=True)
+class Changes:
+    """What differs from the previous day's report, and what is deliberately not shown.
+
+    Counts only: all of it comes from the database, none of it from the LLM.
+    """
+
+    previous_day: date | None  # None for the very first report
+    new: int = 0
+    left_window: int = 0  # older than the 14 days now
+    superseded: int = 0  # overtaken by a newer quote since the previous report
+    merged: int = 0  # found since to repeat another quote
+    withdrawn: int = 0  # no longer verified
+    hidden_duplicates: int = 0  # in the window, shown as "Also reported in"
+    hidden_superseded: int = 0  # in the window, overtaken by a newer quote
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _change_lines(changes: Changes) -> list[str]:
+    lines = []
+    if changes.previous_day is not None:
+        parts = [f"{_plural(changes.new, 'new quote')}"]
+        parts.append(f"{changes.left_window} left the 14-day window")
+        parts.append(f"{changes.superseded} superseded by newer quotes")
+        if changes.merged:
+            parts.append(f"{changes.merged} merged as duplicates")
+        if changes.withdrawn:
+            parts.append(f"{changes.withdrawn} withdrawn")
+        lines.append(f"_Since the report of {changes.previous_day:%d %b %Y}: {', '.join(parts)}._")
+    lines.append(
+        f"_Not shown: {_plural(changes.hidden_duplicates, 'duplicate')} "
+        f'(linked as "Also reported in"), '
+        f"{changes.hidden_superseded} superseded by newer quotes._"
+    )
+    return lines
 
 
 def section_for(tags: tuple[str, ...]) -> str:
@@ -91,8 +132,9 @@ def _quote_line(q: QuoteView) -> str:
     if q.also_reported:
         links = ", ".join(f"[{escape_md(title)}]({url})" for title, url in q.also_reported)
         also = f" · Also reported in: {links}"
+    new = "**New** · " if q.is_new else ""
     return (
-        f"- {_body(q)} — **{who}** · Source: {escape_md(q.source_name)}"
+        f"- {new}{_body(q)} — **{who}** · Source: {escape_md(q.source_name)}"
         f"{publication} · Published: {published} · "
         f"[{escape_md(q.article_title)}]({q.article_url}){also} `Q{q.quote_id}`"
     )
@@ -124,6 +166,7 @@ def render_report(
     period_end: date,
     generated_at: datetime,
     summaries: Mapping[str, str | None] | None = None,
+    changes: Changes | None = None,
 ) -> str:
     """Render the report. `summaries` maps a section title to its checked summary,
     or to None when one was attempted and not accepted; omit it for no summaries."""
@@ -139,6 +182,9 @@ def render_report(
         f"sources: {', '.join(sources) or 'none'}_",
         "",
     ]
+    if changes is not None:
+        for line in _change_lines(changes):
+            lines += [line, ""]  # a blank line each, so Markdown keeps them apart
     if not quotes:
         lines += ["No verified quotes in this period.", ""]
         return "\n".join(lines)

@@ -11,11 +11,12 @@ the list of quote IDs are stored, so any report can be audited later.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from quotes.db.models import Quote, QuoteStatus, QuoteType, Report, SectionSummary
@@ -23,6 +24,7 @@ from quotes.llm.client import LlmClient
 from quotes.logging import get_logger
 from quotes.report.render import (
     LONDON,
+    Changes,
     QuoteView,
     group_by_section,
     missing_quotes,
@@ -105,6 +107,65 @@ def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteV
     ]
 
 
+def previous_report(session: Session, today: date) -> Report | None:
+    """The last report of an earlier London day (not an earlier run of today)."""
+    midnight = datetime.combine(today, time.min, tzinfo=LONDON)
+    return session.scalars(
+        select(Report)
+        .where(Report.as_of < midnight)
+        .order_by(Report.as_of.desc(), Report.id.desc())
+    ).first()
+
+
+def changes_since(
+    session: Session,
+    previous: Report | None,
+    shown: list[QuoteView],
+    *,
+    start: datetime,
+    end: datetime,
+) -> Changes:
+    """Count what changed since `previous` and what the window holds but does not show."""
+    in_window = (
+        Quote.status == QuoteStatus.verified,
+        Quote.publication_date >= start,
+        Quote.publication_date < end,
+    )
+    hidden_duplicates = session.scalar(
+        select(func.count())
+        .select_from(Quote)
+        .where(*in_window, Quote.duplicate_of_id.is_not(None))
+    )
+    hidden_superseded = session.scalar(
+        select(func.count())
+        .select_from(Quote)
+        .where(*in_window, Quote.duplicate_of_id.is_(None), Quote.superseded_by_id.is_not(None))
+    )
+    counts = {"left_window": 0, "superseded": 0, "merged": 0, "withdrawn": 0}
+    new = 0
+    if previous is not None:
+        before = set(previous.quote_ids)
+        new = sum(q.quote_id not in before for q in shown)
+        gone = before - {q.quote_id for q in shown}
+        for quote in session.scalars(select(Quote).where(Quote.id.in_(gone))):
+            # One reason per quote, the most telling first.
+            if quote.status != QuoteStatus.verified:
+                counts["withdrawn"] += 1
+            elif quote.superseded_by_id is not None:
+                counts["superseded"] += 1
+            elif quote.duplicate_of_id is not None:
+                counts["merged"] += 1
+            else:
+                counts["left_window"] += 1
+    return Changes(
+        previous_day=previous.as_of.astimezone(LONDON).date() if previous else None,
+        new=new,
+        hidden_duplicates=hidden_duplicates or 0,
+        hidden_superseded=hidden_superseded or 0,
+        **counts,
+    )
+
+
 def build_report(
     session: Session,
     *,
@@ -118,6 +179,11 @@ def build_report(
     today = now.astimezone(LONDON).date()
     start_day, end_day, start, end = window(today)
     quotes = load_quotes(session, start, end)
+    previous = previous_report(session, today)
+    if previous is not None:
+        before = set(previous.quote_ids)
+        quotes = [replace(q, is_new=q.quote_id not in before) for q in quotes]
+    changes = changes_since(session, previous, quotes, start=start, end=end)
     results: list[SectionResult] = []
     if llm is not None and model is not None:
         results = summarise_sections(
@@ -129,6 +195,7 @@ def build_report(
         period_end=end_day,
         generated_at=now,
         summaries={r.section: r.text for r in results} if results else None,
+        changes=changes,
     )
 
     missing = missing_quotes(markdown, quotes)
