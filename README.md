@@ -2,7 +2,7 @@
 
 Collects verbatim media quotes about Russia's war on Ukraine, verifies them deterministically, and publishes a daily 14-day Markdown briefing. Every quote can be traced back to the exact bytes it came from.
 
-> **Status:** S1 *walking skeleton* complete. The pipeline runs end to end on BBC News: discovery → article parsing → quote candidates → LLM selection → verification → daily report → minimal dashboard. See [Roadmap](#roadmap) for what comes next.
+> **Status:** S1, S2, S5 and S6 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only dashboard over the reports, the runs and the database. See [Roadmap](#roadmap) for what comes next.
 
 The task brief is kept verbatim in [`docs/original/TEST_TASK.md`](docs/original/TEST_TASK.md).
 
@@ -92,6 +92,26 @@ The first `quotes claims` run downloads the embedding model (about 65 MB) into `
 - The file carries no generation time, so the same day gives the same bytes; a test in CI and a live double run confirm it.
 - It is a reconstruction, not a replay: the stored duplicate and obsolescence verdicts were made with all of today's quotes in view, and a run on that day might have compared other pairs.
 
+## Dashboard
+
+`quotes serve` starts a read-only dashboard on `http://127.0.0.1:8000`. It covers the three things the brief names: the latest Markdown files, the logs and the database.
+
+| Page | What it shows |
+|---|---|
+| `/reports` | Daily reports and rebuilt reports of past days, each rendered as a page and downloadable as `.md` |
+| `/runs` | Every run with its type, status, duration, steps, number of LLM calls and cost; total spend today and all time |
+| `/runs/{id}` | One run: its parameters, the statistics of each step, the error if it failed, and every LLM call with prompt version, tokens, cost and latency |
+| `/quotes` | Search over all verified quotes by text, speaker, state (shown, duplicate, superseded, withdrawn) and publication dates, 50 per page; `/quotes.csv` downloads the same selection |
+| `/quotes/{id}` | The audit trail of one quote: every stored field, the result of each check V1–V10, its claim, its duplicates, and every obsolescence pair with the model's verdict and reason |
+
+Design choices:
+
+- **Read-only.** Every route is a `GET` and the database session is always rolled back, so no page can change data. There is no "run now" button: the pipeline is started from the command line or a scheduler.
+- **No free SQL box.** "Access the database" is met with filters, a per-quote page and a CSV download instead. Filter values are bound parameters, and `%` and `_` in a search text are escaped.
+- **No JavaScript and no external assets.** The Content-Security-Policy is `default-src 'none'` with inline styles only. All database text is HTML-escaped; rendered Markdown is sanitised with nh3.
+- **CSV cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe**, so a quote can never run as a spreadsheet formula. A download holds at most 10,000 rows.
+- **Localhost only, no login.** Authentication and roles belong with deployment (S3), which the brief does not require.
+
 ## Database
 
 Postgres, managed by Alembic migrations (reversible; CI runs up → down → up and `alembic check`).
@@ -125,9 +145,9 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S2 ✅ | Depth: full V1–V10 checks, publication names, key statements, claims and embeddings, claim-level dedup |
 | S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
 | S5 ✅ | Full report: claim-based obsolescence, checked LLM section summaries, "new since yesterday", re-verification, rebuild of any past day |
-| S6 | Dashboard: reports, logs, database access, roles |
+| S6 ✅ | Dashboard: reports (daily and rebuilt), runs with LLM calls and cost, quote search with CSV download, per-quote audit trail |
 | S7 | Evaluation against a hand-labelled gold set |
-| S3 | Deployment with invite-only authentication (moved to the end: not required by the brief) |
+| S3 | Deployment with invite-only authentication and roles (moved to the end: not required by the brief) |
 | S8–S10 | Extras, hardening, documentation |
 
 ---
