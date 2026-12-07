@@ -80,7 +80,9 @@ class ArticleItem(Labelled):
 
     url: str
     title: str
-    published: date | None = None
+    # Where discovery listed it and when; the channel is an input of the rules.
+    discovered_via: str = ""
+    listed: date | None = None
 
 
 class PassageItem(Labelled):

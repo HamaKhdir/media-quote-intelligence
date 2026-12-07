@@ -8,6 +8,7 @@ articles, candidates or quotes produced by earlier ones.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -21,6 +22,9 @@ from quotes.config import Settings, get_settings
 from quotes.db import session_scope
 from quotes.db.models import Run, RunType, SectionSummary
 from quotes.discovery.relevance import default_scorer
+from quotes.evaluation import sample as sampling
+from quotes.evaluation.gold import GOLD_DIR, GoldError
+from quotes.evaluation.label import QUESTIONS, label_task
 from quotes.fetch.http import Fetcher
 from quotes.llm.client import LlmClient
 from quotes.logging import configure_logging, get_logger
@@ -34,7 +38,7 @@ from quotes.pipeline.backfill import (
     stored_urls,
 )
 from quotes.pipeline.candidates import extract_pending
-from quotes.pipeline.collect import collect
+from quotes.pipeline.collect import collect, select_relevant
 from quotes.pipeline.promote import promote_pending
 from quotes.pipeline.refresh import refresh_publications
 from quotes.pipeline.report import build_report, window
@@ -402,6 +406,60 @@ def run_daily_cmd(
     for name, stats in run.stats.items():
         typer.echo(f"{name:>10}: {stats}")
     typer.echo(f"run {run.id} succeeded")
+
+
+eval_app = typer.Typer(help="Measure the pipeline against a hand-labelled gold set.")
+app.add_typer(eval_app, name="eval")
+
+GoldDirOption = Annotated[Path, typer.Option(help="Folder of the gold files.")]
+
+
+@eval_app.command("sample")
+def eval_sample_cmd(
+    seed: Annotated[int, typer.Option(help="Seed of every random choice.")] = sampling.SEED,
+    gold_dir: GoldDirOption = GOLD_DIR,
+) -> None:
+    """Draw the items to label. Existing gold files are never overwritten."""
+    settings = get_settings()
+    adapter = BBCAdapter()
+    made: dict[str, sampling.Sample[Any]] = {}
+    with session_scope() as session:
+        if not (gold_dir / "passages.jsonl").exists():
+            made["passages.jsonl"] = sampling.sample_passages(session, sampling.generator(seed))
+        if not (gold_dir / "obsolescence.jsonl").exists():
+            made["obsolescence.jsonl"] = sampling.sample_obsolescence(
+                session, sampling.generator(seed)
+            )
+        if not (gold_dir / "duplicates.jsonl").exists():
+            made["duplicates.jsonl"] = sampling.sample_duplicates(session, sampling.generator(seed))
+    if not (gold_dir / "articles.jsonl").exists():
+        # The only sample that needs the network: refused articles are not stored.
+        with _fetcher(settings) as fetcher:
+            listed = adapter.discover_daily(fetcher)
+        scored = select_relevant(listed, adapter, default_scorer())
+        made["articles.jsonl"] = sampling.sample_articles(scored, sampling.generator(seed))
+    for name, drawn in made.items():
+        sampling.write_sample(gold_dir, name, drawn, seed=seed)
+        typer.echo(f"{name}: {len(drawn.items)} items from {drawn.groups}")
+    if not made:
+        typer.echo("every gold file already exists; nothing drawn")
+
+
+@eval_app.command("label")
+def eval_label_cmd(
+    task: Annotated[str, typer.Argument(help=f"One of: {', '.join(QUESTIONS)}.")],
+    gold_dir: GoldDirOption = GOLD_DIR,
+) -> None:
+    """Answer the questions of one task by hand; stop any time with q."""
+    try:
+        with session_scope() as session:
+            done = label_task(session, gold_dir, task, ask=input, show=typer.echo)
+    except GoldError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(
+        f"\n{done.answered} answered, {done.skipped} skipped, {done.added} added"
+        + (" (stopped; run the command again to continue)" if done.stopped else "")
+    )
 
 
 @app.command("serve")
