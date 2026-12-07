@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any
 
 import typer
+from sqlalchemy import select
 
 from quotes.claims.dedup import group_pending, reset_grouping
 from quotes.claims.embed import FastEmbedder, embed_pending
@@ -18,7 +19,7 @@ from quotes.claims.extract import extract_pending_claims
 from quotes.claims.judge import judge_pending
 from quotes.config import Settings, get_settings
 from quotes.db import session_scope
-from quotes.db.models import Run, RunType
+from quotes.db.models import Run, RunType, SectionSummary
 from quotes.discovery.relevance import default_scorer
 from quotes.fetch.http import Fetcher
 from quotes.llm.client import LlmClient
@@ -176,10 +177,28 @@ def step_obsolescence(
     return stats
 
 
-def step_report(run: RunHandle, settings: Settings) -> dict[str, Any]:
+def step_report(
+    run: RunHandle, settings: Settings, *, budget_usd: float | None = None
+) -> dict[str, Any]:
     with session_scope() as session:
-        report = build_report(session, reports_dir=settings.reports_dir, run_id=run.id)
-        stats = {"report_id": report.id, "file": report.md_path, "quotes": len(report.quote_ids)}
+        report = build_report(
+            session,
+            reports_dir=settings.reports_dir,
+            run_id=run.id,
+            llm=_llm(settings, budget_usd),
+            model=settings.llm_select_model,
+        )
+        summaries: dict[str, int] = {}
+        for status in session.scalars(
+            select(SectionSummary.status).where(SectionSummary.report_id == report.id)
+        ):
+            summaries[status] = summaries.get(status, 0) + 1
+        stats = {
+            "report_id": report.id,
+            "file": report.md_path,
+            "quotes": len(report.quote_ids),
+            "summaries": summaries,
+        }
     run.stats["report"] = stats
     return stats
 

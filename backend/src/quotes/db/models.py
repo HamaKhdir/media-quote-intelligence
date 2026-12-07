@@ -328,6 +328,31 @@ class ObsolescenceCheck(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
 
 
+class SectionSummary(Base):
+    """The LLM-written 1-2 sentences for one section of one report.
+
+    A summary that failed the deterministic checks is stored too (status
+    `rejected`, with what the model wrote and why it was refused), so what
+    was kept out of a report can be audited.
+    """
+
+    __tablename__ = "section_summaries"
+    __table_args__ = (UniqueConstraint("report_id", "section", name="uq_section_summary"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("reports.id"), index=True)
+    section: Mapped[str] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(20))  # ok | rejected | failed
+    text: Mapped[str | None] = mapped_column(Text)  # as printed; NULL unless ok
+    raw_text: Mapped[str | None] = mapped_column(Text)  # as the model wrote it
+    problems: Mapped[list[str]] = mapped_column(JsonType, default=list)
+    quote_ids: Mapped[list[int]] = mapped_column(JsonType, default=list)
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    # The second LLM call that checked the text against the quotes, if it got that far.
+    check_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
+
+
 class Report(Base):
     __tablename__ = "reports"
 

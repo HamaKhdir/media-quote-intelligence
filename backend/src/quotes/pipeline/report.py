@@ -1,5 +1,8 @@
 """Report step: verified quotes of the rolling 14-day window -> Markdown file.
 
+With an LLM client, each section gets a 1-2 sentence summary that code has
+checked; without one the report is written without summaries.
+
 After rendering, a self-check proves that every quote appears byte-for-byte
 in the file; a report that fails it is never written. The file's sha256 and
 the list of quote IDs are stored, so any report can be audited later.
@@ -15,9 +18,17 @@ from typing import cast
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from quotes.db.models import Quote, QuoteStatus, QuoteType, Report
+from quotes.db.models import Quote, QuoteStatus, QuoteType, Report, SectionSummary
+from quotes.llm.client import LlmClient
 from quotes.logging import get_logger
-from quotes.report.render import LONDON, QuoteView, missing_quotes, render_report
+from quotes.report.render import (
+    LONDON,
+    QuoteView,
+    group_by_section,
+    missing_quotes,
+    render_report,
+)
+from quotes.report.summarise import SectionResult, summarise_sections
 
 log = get_logger(__name__)
 
@@ -95,13 +106,30 @@ def load_quotes(session: Session, start: datetime, end: datetime) -> list[QuoteV
 
 
 def build_report(
-    session: Session, *, reports_dir: Path, run_id: int, now: datetime | None = None
+    session: Session,
+    *,
+    reports_dir: Path,
+    run_id: int,
+    now: datetime | None = None,
+    llm: LlmClient | None = None,
+    model: str | None = None,
 ) -> Report:
     now = now or datetime.now(UTC)
     today = now.astimezone(LONDON).date()
     start_day, end_day, start, end = window(today)
     quotes = load_quotes(session, start, end)
-    markdown = render_report(quotes, period_start=start_day, period_end=end_day, generated_at=now)
+    results: list[SectionResult] = []
+    if llm is not None and model is not None:
+        results = summarise_sections(
+            session, llm, group_by_section(quotes), model=model, run_id=run_id
+        )
+    markdown = render_report(
+        quotes,
+        period_start=start_day,
+        period_end=end_day,
+        generated_at=now,
+        summaries={r.section: r.text for r in results} if results else None,
+    )
 
     missing = missing_quotes(markdown, quotes)
     if missing:
@@ -121,6 +149,21 @@ def build_report(
         run_id=run_id,
     )
     session.add(report)
+    session.flush()
+    session.add_all(
+        SectionSummary(
+            report_id=report.id,
+            section=r.section,
+            status=r.status,
+            text=r.text,
+            raw_text=r.raw_text,
+            problems=r.problems,
+            quote_ids=r.quote_ids,
+            llm_call_id=r.llm_call_id,
+            check_call_id=r.check_call_id,
+        )
+        for r in results
+    )
     session.flush()
     log.info("report_written", path=str(path), quotes=len(quotes), report_id=report.id)
     return report

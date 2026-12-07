@@ -7,14 +7,17 @@ self-check after rendering uses it to prove every quote appears byte-for-byte.
 
 Section assignment (S1): a fixed priority over the topic tags chosen at
 selection time. More specific sections come first and "War Intensity" is the
-catch-all, so every quote lands in exactly one section. In S5 the LLM proposes
-the section per quote ID and obsolete quotes are removed; this module still
-renders, and no text passes through the LLM.
+catch-all, so every quote lands in exactly one section.
+
+Section summaries are the only LLM-written text in a report. This module
+does not produce them: it receives text that code has already checked
+(report/summarise.py) and prints it under the heading, labelled as generated.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -95,9 +98,35 @@ def _quote_line(q: QuoteView) -> str:
     )
 
 
+def group_by_section(quotes: list[QuoteView]) -> list[tuple[str, list[QuoteView]]]:
+    """Non-empty sections in report order, each newest first."""
+    by_section: dict[str, list[QuoteView]] = {}
+    for q in quotes:
+        by_section.setdefault(section_for(q.topic_tags), []).append(q)
+    # Quote ID breaks date ties so the output is fully deterministic.
+    return [
+        (title, sorted(by_section[title], key=lambda q: (-q.published_at.timestamp(), q.quote_id)))
+        for title, _tags in SECTIONS
+        if title in by_section
+    ]
+
+
+def _summary_line(summary: str | None) -> str:
+    if summary is None:
+        return "> **AI summary:** not available for this section."
+    return f"> **AI summary** (generated, not a quote): {escape_md(summary)}"
+
+
 def render_report(
-    quotes: list[QuoteView], *, period_start: date, period_end: date, generated_at: datetime
+    quotes: list[QuoteView],
+    *,
+    period_start: date,
+    period_end: date,
+    generated_at: datetime,
+    summaries: Mapping[str, str | None] | None = None,
 ) -> str:
+    """Render the report. `summaries` maps a section title to its checked summary,
+    or to None when one was attempted and not accepted; omit it for no summaries."""
     sources = sorted({q.source_name for q in quotes})
     articles = {q.article_url for q in quotes}
     statements = sum(q.is_statement for q in quotes)
@@ -114,16 +143,10 @@ def render_report(
         lines += ["No verified quotes in this period.", ""]
         return "\n".join(lines)
 
-    by_section: dict[str, list[QuoteView]] = {}
-    for q in quotes:
-        by_section.setdefault(section_for(q.topic_tags), []).append(q)
-    for title, _tags in SECTIONS:
-        items = by_section.get(title)
-        if not items:
-            continue
-        # Newest first; quote ID breaks ties so the output is fully deterministic.
-        items.sort(key=lambda q: (-q.published_at.timestamp(), q.quote_id))
+    for title, items in group_by_section(quotes):
         lines += [f"## {title}", ""]
+        if summaries is not None:
+            lines += [_summary_line(summaries.get(title)), ""]
         lines += [_quote_line(q) for q in items]
         lines.append("")
     return "\n".join(lines)

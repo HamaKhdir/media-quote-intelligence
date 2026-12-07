@@ -26,7 +26,8 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 | Judge duplicates | **LLM** | The remaining candidate pairs (at most three per quote) go to Haiku as `P1..Pn`, reason first and then a yes/no verdict. Every pair, verdict and call is stored in `duplicate_checks`. Duplicates are kept for audit and shown once, as *Also reported in*. |
 | Find what may be outdated | **code** | Each shown quote whose claim can expire (a status, figure, forecast or position, never an event) is paired with up to five quotes published on a later London day within cosine distance 0.20. |
 | Judge obsolescence | **LLM** | Haiku answers one question per pair `P1..Pn`, reason first: does the newer quote make the older one no longer current? Code refuses any "yes" whose newer quote is not shown or not from a later day. A superseded quote stays in the database, linked to the quote that overtook it, and leaves the report. |
-| Report | **code** | Deterministic Markdown of non-obsolete quotes only. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
+| Summarise sections | **LLM, checked by code and by a second LLM call** | One or two sentences per section on what its quotes mean together. The writer sees only that section's quotes as `Q1..Qn` and names the ones it rests on. Code then refuses any text with more than two sentences, quotation marks, or a figure or name that is missing from those quotes. Text that passes goes to a checker call that lists every claim with the quotes that support it; code prints the summary only if every claim is marked supported and names a quote. A refused summary is retried with the reasons, three attempts at most, and otherwise the section says no summary is available. A place and its adjective count as one name (France, French). On the live report 6 of 7 sections got a summary; the seventh was refused three times for generalising from one Baltic state to all three. The checks prefer no summary to a doubtful one. |
+| Report | **code** | Deterministic Markdown of non-obsolete quotes only. Summaries are labelled as generated and are the only LLM-written text. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
 
 This separation is an architectural rule, not just a convention: [import-linter](backend/pyproject.toml) fails CI if `quotes.verify` or `quotes.report.render` ever imports `quotes.llm`.
 
@@ -54,6 +55,7 @@ From the S1 live runs (Claude Haiku 5.5 for selection, `effort: low`):
 | Backfill 1 Oct – 6 Dec: 143 articles, 1,898 candidates, 721 verified quotes and their claims | $0.25 |
 | Judging 114 duplicate candidate pairs | $0.007 |
 | Judging 658 obsolescence pairs over the whole history (20 quotes superseded) | $0.048 |
+| Section summaries for one report, written and checked (7 sections, 12 to 24 calls including retries) | $0.005–0.010 |
 
 Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, request ID). A daily budget guard stops the pipeline *before* spending once the limit is reached, and identical requests are replayed from the database at no cost.
 
@@ -91,6 +93,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - `duplicate_checks`: every candidate pair the LLM judged, with its verdict, reason and call.
 - `quotes.superseded_by_id`: the newer quote that made this one obsolete. It is never cleared, so earlier reports stay consistent.
 - `obsolescence_checks`: every older/newer pair the LLM judged, with its distance, verdict, reason and call.
+- `section_summaries`: each report section's summary, the quotes it rests on, the writer and checker calls, and, for a refused one, what the model wrote and why it was refused.
 - `llm_calls`, `runs`, `reports`: the audit trail.
 
 ## Engineering
@@ -108,7 +111,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S1 ✅ | Walking skeleton |
 | S2 ✅ | Depth: full V1–V10 checks, publication names, key statements, claims and embeddings, claim-level dedup |
 | S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
-| S5 🚧 | Full report: claim-based obsolescence ✅, LLM section summaries, "new since yesterday" |
+| S5 🚧 | Full report: claim-based obsolescence ✅, LLM section summaries ✅, "new since yesterday" |
 | S6 | Dashboard: reports, logs, database access, roles |
 | S7 | Evaluation against a hand-labelled gold set |
 | S3 | Deployment with invite-only authentication (moved to the end: not required by the brief) |
