@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any
 
 import typer
+from sqlalchemy import select
 
 from quotes.claims.dedup import group_pending, reset_grouping
 from quotes.claims.embed import FastEmbedder, embed_pending
@@ -18,11 +19,13 @@ from quotes.claims.extract import extract_pending_claims
 from quotes.claims.judge import judge_pending
 from quotes.config import Settings, get_settings
 from quotes.db import session_scope
-from quotes.db.models import Run, RunType
+from quotes.db.models import Run, RunType, SectionSummary
 from quotes.discovery.relevance import default_scorer
 from quotes.fetch.http import Fetcher
 from quotes.llm.client import LlmClient
 from quotes.logging import configure_logging, get_logger
+from quotes.obsolescence.find import find_candidates
+from quotes.obsolescence.judge import judge_pending as judge_obsolete
 from quotes.pipeline.backfill import (
     day_coverage,
     listed_per_day,
@@ -34,7 +37,8 @@ from quotes.pipeline.candidates import extract_pending
 from quotes.pipeline.collect import collect
 from quotes.pipeline.promote import promote_pending
 from quotes.pipeline.refresh import refresh_publications
-from quotes.pipeline.report import build_report
+from quotes.pipeline.report import build_report, window
+from quotes.pipeline.reverify import reverify_window
 from quotes.pipeline.runs import RunHandle, tracked_run
 from quotes.report.render import LONDON
 from quotes.select.quotes import select_pending
@@ -153,10 +157,66 @@ def step_claims(
     return stats
 
 
-def step_report(run: RunHandle, settings: Settings) -> dict[str, Any]:
+def step_obsolescence(
+    run: RunHandle,
+    settings: Settings,
+    *,
+    all_history: bool = False,
+    budget_usd: float | None = None,
+) -> dict[str, Any]:
+    """Pair shown quotes with newer, close ones (code), then judge the pairs (LLM)."""
+    embedder_name = FastEmbedder(settings.embedding_model, cache_dir=settings.models_dir).name
+    since = None if all_history else window(datetime.now(UTC).astimezone(LONDON).date())[2]
     with session_scope() as session:
-        report = build_report(session, reports_dir=settings.reports_dir, run_id=run.id)
-        stats = {"report_id": report.id, "file": report.md_path, "quotes": len(report.quote_ids)}
+        found = find_candidates(session, model=embedder_name, since=since).as_dict()
+    with session_scope() as session:
+        judged = judge_obsolete(
+            session, _llm(settings, budget_usd), model=settings.llm_select_model, run_id=run.id
+        ).as_dict()
+    stats = {**found, "judge": judged}
+    run.stats["obsolescence"] = stats
+    return stats
+
+
+def step_reverify(run: RunHandle, settings: Settings) -> dict[str, Any]:
+    """Download the window's articles again and withdraw quotes that are gone."""
+    _, _, start, end = window(datetime.now(UTC).astimezone(LONDON).date())
+    with _fetcher(settings) as fetcher, session_scope() as session:
+        stats = reverify_window(
+            session, fetcher=fetcher, start=start, end=end, run_id=run.id
+        ).as_dict()
+    run.stats["reverify"] = stats
+    return stats
+
+
+def step_report(
+    run: RunHandle,
+    settings: Settings,
+    *,
+    budget_usd: float | None = None,
+    as_of: date | None = None,
+    summaries: bool = True,
+) -> dict[str, Any]:
+    with session_scope() as session:
+        report = build_report(
+            session,
+            reports_dir=settings.reports_dir,
+            run_id=run.id,
+            llm=_llm(settings, budget_usd) if summaries else None,
+            model=settings.llm_select_model,
+            as_of=as_of,
+        )
+        by_status: dict[str, int] = {}
+        for status in session.scalars(
+            select(SectionSummary.status).where(SectionSummary.report_id == report.id)
+        ):
+            by_status[status] = by_status.get(status, 0) + 1
+        stats = {
+            "report_id": report.id,
+            "file": report.md_path,
+            "quotes": len(report.quote_ids),
+            "summaries": by_status,
+        }
     run.stats["report"] = stats
     return stats
 
@@ -199,11 +259,49 @@ def claims_cmd() -> None:
         typer.echo(f"run {run.id}: {step_claims(run, get_settings())}")
 
 
+@app.command("obsolescence")
+def obsolescence_cmd(
+    all_history: Annotated[
+        bool, typer.Option(help="Judge every stored quote, not only the report window.")
+    ] = False,
+    budget_usd: Annotated[float | None, typer.Option(help="LLM budget for today.")] = None,
+) -> None:
+    """Find quotes that newer quotes have overtaken (code pairs, LLM judges)."""
+    with tracked_run(RunType.daily, {"step": "obsolescence", "all_history": all_history}) as run:
+        stats = step_obsolescence(
+            run, get_settings(), all_history=all_history, budget_usd=budget_usd
+        )
+        typer.echo(f"run {run.id}: {stats}")
+
+
+@app.command("reverify")
+def reverify_cmd() -> None:
+    """Check that every quote of the 14-day window is still in its article."""
+    with tracked_run(RunType.daily, {"step": "reverify"}) as run:
+        typer.echo(f"run {run.id}: {step_reverify(run, get_settings())}")
+
+
 @app.command("report")
-def report_cmd() -> None:
-    """Write today's 14-day Markdown report from verified quotes."""
-    with tracked_run(RunType.daily, {"step": "report"}) as run:
-        typer.echo(f"run {run.id}: {step_report(run, get_settings())}")
+def report_cmd(
+    as_of: Annotated[
+        datetime | None,
+        typer.Option(
+            "--as-of", formats=DATE_FORMATS, help="Rebuild the report of this past day instead."
+        ),
+    ] = None,
+    summaries: Annotated[
+        bool, typer.Option(help="Write the LLM section summaries (--no-summaries costs nothing).")
+    ] = True,
+) -> None:
+    """Write today's 14-day Markdown report, or rebuild the report of a past day."""
+    day = as_of.date() if as_of else None
+    if day is not None and day >= datetime.now(UTC).astimezone(LONDON).date():
+        raise typer.BadParameter("--as-of must be a past day; omit it for today's report")
+    run_type = RunType.maintenance if day else RunType.daily
+    params = {"step": "report", "as_of": str(day) if day else None, "summaries": summaries}
+    with tracked_run(run_type, params) as run:
+        stats = step_report(run, get_settings(), as_of=day, summaries=summaries)
+        typer.echo(f"run {run.id}: {stats}")
 
 
 @app.command("backfill")
@@ -289,7 +387,7 @@ def run_daily_cmd(
     limit: int = typer.Option(30, help="Maximum new articles to fetch."),
     select_limit: int = typer.Option(50, help="Maximum articles to send to the LLM."),
 ) -> None:
-    """Full daily pipeline: collect -> candidates -> select -> verify -> claims -> report."""
+    """Daily pipeline, from collecting new articles to writing the report."""
     settings = get_settings()
     params = {"step": "all", "limit": limit, "select_limit": select_limit}
     with tracked_run(RunType.daily, params) as run:
@@ -298,6 +396,8 @@ def run_daily_cmd(
         step_select(run, settings, select_limit)
         step_promote(run, settings)
         step_claims(run, settings)
+        step_reverify(run, settings)
+        step_obsolescence(run, settings)
         step_report(run, settings)
     for name, stats in run.stats.items():
         typer.echo(f"{name:>10}: {stats}")

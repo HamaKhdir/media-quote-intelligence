@@ -256,6 +256,9 @@ class Quote(Base):
     # Kept for audit and shown as "Also reported in", never as a second quote.
     duplicate_of_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
     duplicate_method: Mapped[str | None] = mapped_column(String(10))  # text | llm
+    # A newer quote whose facts have overtaken this one. Set once, never cleared,
+    # so a quote hidden from one report does not reappear in the next.
+    superseded_by_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"))
     last_verified_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
@@ -305,11 +308,76 @@ class DuplicateCheck(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
 
 
+class ObsolescenceCheck(Base):
+    """An older quote paired with a newer, close one: "has the newer overtaken it?"
+
+    Code creates the pair, the LLM gives the verdict, and code applies it only
+    if the newer quote really is newer and still shown.
+    """
+
+    __tablename__ = "obsolescence_checks"
+    __table_args__ = (UniqueConstraint("quote_id", "newer_id", name="uq_obsolescence_pair"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)
+    newer_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"))
+    distance: Mapped[float] = mapped_column(Float)
+    verdict: Mapped[bool | None] = mapped_column(Boolean)
+    reason: Mapped[str | None] = mapped_column(Text)
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
+
+
+class Reverification(Base):
+    """One later download of an article to check that its quotes are still in it."""
+
+    __tablename__ = "reverifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id"), index=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
+    checked_at: Mapped[datetime] = _ts()
+    # unchanged | confirmed | changed | suspicious | failed
+    outcome: Mapped[str] = mapped_column(String(20), default="failed")
+    quotes_checked: Mapped[int] = mapped_column(Integer, default=0)
+    quotes_missing: Mapped[int] = mapped_column(Integer, default=0)
+    content_sha256: Mapped[str | None] = mapped_column(String(64))
+    snapshot_path: Mapped[str | None] = mapped_column(String(500))  # the page as it was then
+    detail: Mapped[str | None] = mapped_column(Text)
+
+
+class SectionSummary(Base):
+    """The LLM-written 1-2 sentences for one section of one report.
+
+    A summary that failed the deterministic checks is stored too (status
+    `rejected`, with what the model wrote and why it was refused), so what
+    was kept out of a report can be audited.
+    """
+
+    __tablename__ = "section_summaries"
+    __table_args__ = (UniqueConstraint("report_id", "section", name="uq_section_summary"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("reports.id"), index=True)
+    section: Mapped[str] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(20))  # ok | rejected | failed
+    text: Mapped[str | None] = mapped_column(Text)  # as printed; NULL unless ok
+    raw_text: Mapped[str | None] = mapped_column(Text)  # as the model wrote it
+    problems: Mapped[list[str]] = mapped_column(JsonType, default=list)
+    quote_ids: Mapped[list[int]] = mapped_column(JsonType, default=list)
+    llm_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    # The second LLM call that checked the text against the quotes, if it got that far.
+    check_call_id: Mapped[int | None] = mapped_column(ForeignKey("llm_calls.id"))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), server_default=func.now())
+
+
 class Report(Base):
     __tablename__ = "reports"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     as_of: Mapped[datetime] = _ts()
+    # daily: written on its own day. rebuild: a past day reconstructed later.
+    kind: Mapped[str] = mapped_column(String(10), default="daily", server_default="daily")
     period_start: Mapped[datetime] = _ts()
     period_end: Mapped[datetime] = _ts()
     md_path: Mapped[str] = mapped_column(String(500))

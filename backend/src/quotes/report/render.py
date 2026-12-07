@@ -7,14 +7,17 @@ self-check after rendering uses it to prove every quote appears byte-for-byte.
 
 Section assignment (S1): a fixed priority over the topic tags chosen at
 selection time. More specific sections come first and "War Intensity" is the
-catch-all, so every quote lands in exactly one section. In S5 the LLM proposes
-the section per quote ID and obsolete quotes are removed; this module still
-renders, and no text passes through the LLM.
+catch-all, so every quote lands in exactly one section.
+
+Section summaries are the only LLM-written text in a report. This module
+does not produce them: it receives text that code has already checked
+(report/summarise.py) and prints it under the heading, labelled as generated.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -62,6 +65,47 @@ class QuoteView:
     is_statement: bool = False  # reported speech: never shown in quotation marks
     # (title, url) of other articles that reported the same claim by the same speaker
     also_reported: tuple[tuple[str, str], ...] = ()
+    is_new: bool = False  # not in the report of the previous day
+
+
+@dataclass(frozen=True)
+class Changes:
+    """What differs from the previous day's report, and what is deliberately not shown.
+
+    Counts only: all of it comes from the database, none of it from the LLM.
+    """
+
+    previous_day: date | None  # None for the very first report
+    new: int = 0
+    left_window: int = 0  # older than the 14 days now
+    superseded: int = 0  # overtaken by a newer quote since the previous report
+    merged: int = 0  # found since to repeat another quote
+    withdrawn: int = 0  # no longer verified
+    hidden_duplicates: int = 0  # in the window, shown as "Also reported in"
+    hidden_superseded: int = 0  # in the window, overtaken by a newer quote
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _change_lines(changes: Changes) -> list[str]:
+    lines = []
+    if changes.previous_day is not None:
+        parts = [f"{_plural(changes.new, 'new quote')}"]
+        parts.append(f"{changes.left_window} left the 14-day window")
+        parts.append(f"{changes.superseded} superseded by newer quotes")
+        if changes.merged:
+            parts.append(f"{changes.merged} merged as duplicates")
+        if changes.withdrawn:
+            parts.append(f"{changes.withdrawn} withdrawn")
+        lines.append(f"_Since the report of {changes.previous_day:%d %b %Y}: {', '.join(parts)}._")
+    lines.append(
+        f"_Not shown: {_plural(changes.hidden_duplicates, 'duplicate')} "
+        f'(linked as "Also reported in"), '
+        f"{changes.hidden_superseded} superseded by newer quotes._"
+    )
+    return lines
 
 
 def section_for(tags: tuple[str, ...]) -> str:
@@ -88,42 +132,80 @@ def _quote_line(q: QuoteView) -> str:
     if q.also_reported:
         links = ", ".join(f"[{escape_md(title)}]({url})" for title, url in q.also_reported)
         also = f" · Also reported in: {links}"
+    new = "**New** · " if q.is_new else ""
     return (
-        f"- {_body(q)} — **{who}** · Source: {escape_md(q.source_name)}"
+        f"- {new}{_body(q)} — **{who}** · Source: {escape_md(q.source_name)}"
         f"{publication} · Published: {published} · "
         f"[{escape_md(q.article_title)}]({q.article_url}){also} `Q{q.quote_id}`"
     )
 
 
+def group_by_section(quotes: list[QuoteView]) -> list[tuple[str, list[QuoteView]]]:
+    """Non-empty sections in report order, each newest first."""
+    by_section: dict[str, list[QuoteView]] = {}
+    for q in quotes:
+        by_section.setdefault(section_for(q.topic_tags), []).append(q)
+    # Quote ID breaks date ties so the output is fully deterministic.
+    return [
+        (title, sorted(by_section[title], key=lambda q: (-q.published_at.timestamp(), q.quote_id)))
+        for title, _tags in SECTIONS
+        if title in by_section
+    ]
+
+
+def _summary_line(summary: str | None) -> str:
+    if summary is None:
+        return "> **AI summary:** not available for this section."
+    return f"> **AI summary** (generated, not a quote): {escape_md(summary)}"
+
+
 def render_report(
-    quotes: list[QuoteView], *, period_start: date, period_end: date, generated_at: datetime
+    quotes: list[QuoteView],
+    *,
+    period_start: date,
+    period_end: date,
+    generated_at: datetime,
+    summaries: Mapping[str, str | None] | None = None,
+    changes: Changes | None = None,
+    rebuilt: bool = False,
 ) -> str:
+    """Render the report. `summaries` maps a section title to its checked summary,
+    or to None when one was attempted and not accepted; omit it for no summaries.
+    A rebuilt report of a past day says so and carries no generation time."""
     sources = sorted({q.source_name for q in quotes})
     articles = {q.article_url for q in quotes}
     statements = sum(q.is_statement for q in quotes)
+    stamp = (
+        f"Rebuilt for {period_end:%d %b %Y} from stored data"
+        if rebuilt
+        else f"Generated {generated_at.astimezone(LONDON):%Y-%m-%d %H:%M} Europe/London"
+    )
     lines = [
         f"# {REPORT_TITLE} — {period_start:%d %b %Y} to {period_end:%d %b %Y}",
         "",
-        f"_Generated {generated_at.astimezone(LONDON):%Y-%m-%d %H:%M} Europe/London · "
+        f"_{stamp} · "
         f"{len(quotes) - statements} verified quotes and {statements} key statements "
         f"from {len(articles)} articles · "
         f"sources: {', '.join(sources) or 'none'}_",
         "",
     ]
+    if rebuilt:
+        lines += [
+            "_Duplicates and superseded quotes follow the stored decisions, applied only "
+            "where the other quote had been published by that day._",
+            "",
+        ]
+    if changes is not None:
+        for line in _change_lines(changes):
+            lines += [line, ""]  # a blank line each, so Markdown keeps them apart
     if not quotes:
         lines += ["No verified quotes in this period.", ""]
         return "\n".join(lines)
 
-    by_section: dict[str, list[QuoteView]] = {}
-    for q in quotes:
-        by_section.setdefault(section_for(q.topic_tags), []).append(q)
-    for title, _tags in SECTIONS:
-        items = by_section.get(title)
-        if not items:
-            continue
-        # Newest first; quote ID breaks ties so the output is fully deterministic.
-        items.sort(key=lambda q: (-q.published_at.timestamp(), q.quote_id))
+    for title, items in group_by_section(quotes):
         lines += [f"## {title}", ""]
+        if summaries is not None:
+            lines += [_summary_line(summaries.get(title)), ""]
         lines += [_quote_line(q) for q in items]
         lines.append("")
     return "\n".join(lines)

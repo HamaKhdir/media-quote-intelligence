@@ -85,6 +85,7 @@ class World:
         statement: bool = False,
         model: str = MODEL,
         text: str = SAME,
+        claim_type: ClaimType = ClaimType.position,
     ) -> Quote:
         art = self.article(article)
         published = DAY + timedelta(days=day)
@@ -115,7 +116,7 @@ class World:
                 quote_id=q.id,
                 subject="s",
                 topic_key="war_intensity.x",
-                claim_type=ClaimType.position,
+                claim_type=claim_type,
                 value="v",
                 as_of=published,
                 embedding=vec(degrees),
