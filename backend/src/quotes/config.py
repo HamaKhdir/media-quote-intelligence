@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     llm_select_model: str = "claude-haiku-5-5"
     daily_llm_budget_usd: float = 1.00
+    # The evaluation's second labeller; must differ from the model under test.
+    eval_second_model: str = "claude-sonnet-5-5"
 
     # Embeddings for claims: a small local model, no API key or cost.
     embedding_model: str = "BAAI/bge-small-en-v1.5"

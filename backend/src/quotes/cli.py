@@ -23,8 +23,10 @@ from quotes.db import session_scope
 from quotes.db.models import Run, RunType, SectionSummary
 from quotes.discovery.relevance import default_scorer
 from quotes.evaluation import sample as sampling
-from quotes.evaluation.gold import GOLD_DIR, GoldError
+from quotes.evaluation.agreement import agreement
+from quotes.evaluation.gold import FILES, GOLD_DIR, GoldError, load
 from quotes.evaluation.label import QUESTIONS, label_task
+from quotes.evaluation.second import resolve_task, second_label_task
 from quotes.fetch.http import Fetcher
 from quotes.llm.client import LlmClient
 from quotes.logging import configure_logging, get_logger
@@ -458,6 +460,71 @@ def eval_label_cmd(
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(
         f"\n{done.answered} answered, {done.skipped} skipped, {done.added} added"
+        + (" (stopped; run the command again to continue)" if done.stopped else "")
+    )
+
+
+@eval_app.command("second")
+def eval_second_cmd(
+    task: Annotated[str, typer.Argument(help=f"One of: {', '.join(QUESTIONS)}, or all.")],
+    gold_dir: GoldDirOption = GOLD_DIR,
+) -> None:
+    """Ask the second labeller (a different model) the questions the person answered."""
+    settings = get_settings()
+    model = settings.eval_second_model
+    if model == settings.llm_select_model:
+        raise typer.BadParameter(f"the second labeller must not be the model under test ({model})")
+    tasks = list(QUESTIONS) if task == "all" else [task]
+    llm = _llm(settings)
+    try:
+        for name in tasks:
+            with session_scope() as session:
+                stats = second_label_task(session, gold_dir, name, llm, model=model)
+            typer.echo(
+                f"{name}: {stats.labelled} of {stats.items} labelled by {model},"
+                f" {stats.missing} missing, {stats.llm_calls} calls"
+                f" ({stats.replayed} replayed), ${stats.cost_usd:.4f}"
+                + (f", stopped: {stats.failed}" if stats.failed else "")
+            )
+            if stats.failed:
+                break
+    except GoldError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@eval_app.command("agreement")
+def eval_agreement_cmd(gold_dir: GoldDirOption = GOLD_DIR) -> None:
+    """Agreement between the two labellers (Cohen's kappa), before disputes are settled."""
+    typer.echo(
+        f"{'task':<14}{'items':>6}{'agree':>8}{'kappa':>8}{'disputes':>10}"
+        f"{'only human yes':>16}{'only model yes':>16}"
+    )
+    for name, kind in FILES.items():
+        path = gold_dir / name
+        if not path.exists():
+            continue
+        result = agreement(load(path, kind))
+        kappa = "-" if result.kappa is None else f"{result.kappa:.2f}"
+        typer.echo(
+            f"{path.stem:<14}{result.items:>6}{result.observed:>8.0%}{kappa:>8}"
+            f"{result.disputed:>10}{result.human_only_yes:>16}{result.model_only_yes:>16}"
+        )
+
+
+@eval_app.command("resolve")
+def eval_resolve_cmd(
+    task: Annotated[str, typer.Argument(help=f"One of: {', '.join(QUESTIONS)}.")],
+    gold_dir: GoldDirOption = GOLD_DIR,
+) -> None:
+    """Settle each disagreement by hand, seeing the second labeller's reason."""
+    try:
+        with session_scope() as session:
+            done = resolve_task(session, gold_dir, task, ask=input, show=typer.echo)
+    except GoldError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(
+        f"\n{done.settled} settled ({done.kept_own} kept your first answer),"
+        f" {done.skipped} skipped"
         + (" (stopped; run the command again to continue)" if done.stopped else "")
     )
 
