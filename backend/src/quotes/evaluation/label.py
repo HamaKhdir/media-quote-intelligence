@@ -47,9 +47,16 @@ class Stop(Exception):
     """The labeller asked to stop; everything answered so far is saved."""
 
 
+# Direction marks and zero-width characters arrive with text copied from
+# right-to-left documents; they are invisible but break the answer.
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2066\u2067\u2068\u2069\ufeff"))
+
+
 def parse_answer(raw: str) -> tuple[str, str]:
     """Split "n some note" into the answer and the note; an unknown answer is ''."""
-    head, _, note = raw.strip().partition(" ")
+    parts = raw.translate(_INVISIBLE).split(maxsplit=1)  # any whitespace, NBSP included
+    head = parts[0] if parts else ""
+    note = parts[1] if len(parts) > 1 else ""
     key = head.lower().rstrip(":")
     return (key if key in {"y", "n", "s", "q"} else "", note.strip())
 

@@ -199,6 +199,9 @@ def test_a_sample_never_overwrites_a_gold_file(tmp_path: Path) -> None:
         ("s", ("s", "")),
         ("maybe", ("", "")),
         ("", ("", "")),
+        # Pasted from right-to-left text: direction marks and a no-break space.
+        ("\u200fn\u00a0fragment", ("n", "fragment")),
+        ("\u200ey a note", ("y", "a note")),
     ],
 )
 def test_answers_are_parsed(raw: str, expected: tuple[str, str]) -> None:
