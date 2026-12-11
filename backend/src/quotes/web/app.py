@@ -9,6 +9,7 @@ Routes
 - GET /quotes, /quotes.csv    search the quotes; the same result as CSV
 - GET /quotes/{id}            one quote with its full audit trail
 - GET /health                 liveness check
+- GET /api/...                the same data as JSON (see quotes.web.api)
 
 Security
 - Read-only by construction: every route is a GET, the database session is
@@ -27,25 +28,28 @@ from __future__ import annotations
 
 import csv
 import io
-import math
-import re
-from collections.abc import Iterator
-from datetime import date, datetime, time
-from pathlib import Path
-from typing import Annotated
+from datetime import datetime, time
 
 import markdown
 import nh3
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
-from sqlalchemy.orm import Session, sessionmaker
 
-from quotes.config import get_settings
-from quotes.db import get_engine
 from quotes.db.models import Quote, Run
 from quotes.pipeline.report import REBUILT_DIR
 from quotes.web import queries
-from quotes.web.queries import CSV_LIMIT, PAGE_SIZE, STATES, QuoteDetail, QuoteFilter
+from quotes.web.api import router as api_router
+from quotes.web.common import (
+    Db,
+    PageNumber,
+    Text,
+    pages,
+    quote_filter,
+    report_names,
+    report_path,
+    report_size,
+)
+from quotes.web.queries import CSV_LIMIT, PAGE_SIZE, STATES, QuoteDetail
 from quotes.web.views import (
     LONDON,
     definitions,
@@ -61,25 +65,12 @@ from quotes.web.views import (
 )
 
 app = FastAPI(title="Media Quote Intelligence", docs_url=None, redoc_url=None)
+app.include_router(api_router)
 
-_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ALLOWED_TAGS = {"h1", "h2", "h3", "p", "ul", "ol", "li", "a", "strong", "em", "code", "blockquote"}
 # Forms only submit searches back to this site; nothing else is allowed.
 _CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'"
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
-
-
-def get_session() -> Iterator[Session]:
-    """A session that never commits: the dashboard only reads."""
-    session = sessionmaker(bind=get_engine())()
-    try:
-        yield session
-    finally:
-        session.rollback()
-        session.close()
-
-
-Db = Annotated[Session, Depends(get_session)]
 
 
 @app.middleware("http")
@@ -97,24 +88,6 @@ def health() -> dict[str, str]:
 
 
 # ---------------------------------------------------------------- reports ---
-
-
-def reports_dir() -> Path:
-    return get_settings().reports_dir
-
-
-def report_names(folder: str = "") -> list[str]:
-    root = reports_dir() / folder
-    return sorted((p.stem for p in root.glob("*.md") if _NAME.match(p.stem)), reverse=True)
-
-
-def report_path(name: str, folder: str = "") -> Path:
-    if not _NAME.match(name):
-        raise HTTPException(status_code=404)
-    path = reports_dir() / folder / f"{name}.md"
-    if not path.is_file():
-        raise HTTPException(status_code=404)
-    return path
 
 
 def render_html(md_text: str) -> str:
@@ -154,7 +127,7 @@ def reports() -> str:
     def rows(folder: str, route: str) -> list[list[str]]:
         found = []
         for name in report_names(folder):
-            size = (reports_dir() / folder / f"{name}.md").stat().st_size
+            size = report_size(name, folder)
             found.append(
                 [
                     link(f"/{route}/{name}", name),
@@ -212,12 +185,8 @@ def _status(run: Run) -> str:
     return f'<span class="{cls}">{e(run.status.value)}</span>'
 
 
-def _pages(total: int) -> int:
-    return max(1, math.ceil(total / PAGE_SIZE))
-
-
 @app.get("/runs", response_class=HTMLResponse)
-def runs(db: Db, page: Annotated[int, Query(ge=1)] = 1) -> str:
+def runs(db: Db, page: PageNumber = 1) -> str:
     total = queries.count_runs(db)
     midnight = datetime.combine(datetime.now(LONDON).date(), time.min, tzinfo=LONDON)
     rows = [
@@ -241,7 +210,7 @@ def runs(db: Db, page: Annotated[int, Query(ge=1)] = 1) -> str:
         f"<p>{total} runs · LLM spend today {money(queries.spend(db, since=midnight))} · "
         f"all time {money(queries.spend(db))}</p>"
         + table(headers, rows, numeric=frozenset({6, 7}))
-        + pager("/runs", page, _pages(total))
+        + pager("/runs", page, pages(total))
     )
     return layout("Runs", body, section="Runs")
 
@@ -289,33 +258,12 @@ def run_detail(run_id: int, db: Db) -> str:
 # ----------------------------------------------------------------- quotes ---
 
 
-def _day(value: str, name: str) -> date | None:
-    """An optional YYYY-MM-DD from a form field; an empty field means no limit."""
-    if not value:
-        return None
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"{name} must be YYYY-MM-DD") from None
-
-
-def _filter(q: str, speaker: str, state: str, since: str, until: str) -> QuoteFilter:
-    if state and state not in STATES:
-        raise HTTPException(status_code=400, detail="unknown state")
-    return QuoteFilter(
-        q.strip(), speaker.strip(), state, _day(since, "since"), _day(until, "until")
-    )
-
-
 def _short(text: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def _quote_link(quote: Quote) -> str:
     return link(f"/quotes/{quote.id}", f"Q{quote.id}")
-
-
-Text = Annotated[str, Query(max_length=200)]
 
 
 @app.get("/quotes", response_class=HTMLResponse)
@@ -326,9 +274,9 @@ def quotes(
     state: Text = "",
     since: Text = "",
     until: Text = "",
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: PageNumber = 1,
 ) -> str:
-    flt = _filter(q, speaker, state, since, until)
+    flt = quote_filter(q, speaker, state, since, until)
     total = queries.count_quotes(db, flt)
     found = queries.find_quotes(db, flt, limit=PAGE_SIZE, offset=(page - 1) * PAGE_SIZE)
     params = {"q": q, "speaker": speaker, "state": state, "since": since, "until": until}
@@ -367,7 +315,7 @@ def quotes(
         + table(
             ["ID", "Published", "Speaker", "Text", "State", "Article"], rows, numeric=frozenset()
         )
-        + pager("/quotes", page, _pages(total), **params)
+        + pager("/quotes", page, pages(total), **params)
     )
     return layout("Quotes", body, section="Quotes")
 
@@ -407,7 +355,7 @@ def quotes_csv(
     since: Text = "",
     until: Text = "",
 ) -> Response:
-    flt = _filter(q, speaker, state, since, until)
+    flt = quote_filter(q, speaker, state, since, until)
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(CSV_COLUMNS)

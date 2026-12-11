@@ -202,3 +202,41 @@ def spend(session: Session, *, since: datetime | None = None) -> float:
     if since is not None:
         query = query.where(LlmCall.created_at >= since)
     return float(session.scalar(query) or 0.0)
+
+
+def london_midnight(day: date | None = None) -> datetime:
+    """The start of a London day (today by default), as an aware datetime."""
+    return datetime.combine(day or datetime.now(LONDON).date(), time.min, tzinfo=LONDON)
+
+
+@dataclass(frozen=True)
+class DayActivity:
+    day: date
+    quotes: int  # quotes stored that day (extraction date, London)
+    cost_usd: float  # LLM spend that day
+
+
+def daily_activity(session: Session, *, days: int, today: date | None = None) -> list[DayActivity]:
+    """Quotes stored and LLM spend per London day, oldest first, empty days included.
+
+    The rows are bucketed in Python rather than with SQL date functions, which
+    differ between Postgres and SQLite; one month is a few thousand rows.
+    """
+    last = today or datetime.now(LONDON).date()
+    first = last - timedelta(days=days - 1)
+    since = london_midnight(first)
+    quotes = dict.fromkeys((first + timedelta(days=i) for i in range(days)), 0)
+    cost = dict.fromkeys(quotes, 0.0)
+    for moment in session.scalars(
+        select(Quote.extraction_date).where(Quote.extraction_date >= since)
+    ):
+        day = moment.astimezone(LONDON).date()
+        if day in quotes:
+            quotes[day] += 1
+    for moment, usd in session.execute(
+        select(LlmCall.created_at, LlmCall.cost_usd).where(LlmCall.created_at >= since)
+    ):
+        day = moment.astimezone(LONDON).date()
+        if day in cost:
+            cost[day] += usd
+    return [DayActivity(day, quotes[day], round(cost[day], 6)) for day in quotes]

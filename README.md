@@ -112,6 +112,8 @@ The first `quotes claims` run downloads the embedding model (about 65 MB) into `
 | `/quotes` | Search over all verified quotes by text, speaker, state (shown, duplicate, superseded, withdrawn) and publication dates, 50 per page; `/quotes.csv` downloads the same selection |
 | `/quotes/{id}` | The audit trail of one quote: every stored field, the result of each check V1–V10, its claim, its duplicates, and every obsolescence pair with the model's verdict and reason |
 
+The same data is served as JSON under `/api/` (overview, reports, runs, quotes, quote audit trail, evaluation results), described by the OpenAPI document at `/openapi.json`. The response shapes are Pydantic models in [`web/schemas.py`](backend/src/quotes/web/schemas.py); both the pages and the API share one module for the database session, report paths and search filters, so the rules below hold for both.
+
 Design choices:
 
 - **Read-only.** Every route is a `GET` and the database session is always rolled back, so no page can change data. There is no "run now" button: the pipeline is started from the command line or a scheduler.

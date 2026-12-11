@@ -25,7 +25,8 @@ from quotes.db.models import (
     RunStatus,
     RunType,
 )
-from quotes.web.app import app, csv_cell, get_session
+from quotes.web.app import app, csv_cell
+from quotes.web.common import get_session
 from tests.test_dedup import World
 
 PLAIN = "We will defend every metre of our land"
@@ -44,7 +45,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     (reports / "rebuilt").mkdir(parents=True)
     (reports / "2026-12-06.md").write_text("# Daily report\n", encoding="utf-8")
     (reports / "rebuilt" / "2026-10-20.md").write_text("# Rebuilt report\n", encoding="utf-8")
-    monkeypatch.setattr("quotes.web.app.reports_dir", lambda: reports)
+    monkeypatch.setattr("quotes.web.common.reports_dir", lambda: reports)
     with Session(engine) as s:
         app.dependency_overrides[get_session] = lambda: s
         yield World(s)
