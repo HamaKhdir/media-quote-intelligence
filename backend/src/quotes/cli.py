@@ -26,6 +26,7 @@ from quotes.evaluation import sample as sampling
 from quotes.evaluation.agreement import agreement
 from quotes.evaluation.gold import FILES, GOLD_DIR, GoldError, load, lock
 from quotes.evaluation.label import QUESTIONS, label_task
+from quotes.evaluation.measure import measure, write_results
 from quotes.evaluation.second import resolve_task, second_label_task
 from quotes.fetch.http import Fetcher
 from quotes.llm.client import LlmClient
@@ -538,6 +539,28 @@ def eval_lock_cmd(gold_dir: GoldDirOption = GOLD_DIR) -> None:
         raise typer.BadParameter(str(exc)) from exc
     for name, digest in hashes.items():
         typer.echo(f"{name}  sha256 {digest[:16]}...")
+
+
+@eval_app.command("measure")
+def eval_measure_cmd(gold_dir: GoldDirOption = GOLD_DIR) -> None:
+    """Compare the system's recorded decisions with the locked gold set; no model is called."""
+    try:
+        with session_scope() as session:
+            measured = measure(session, gold_dir, default_scorer())
+        md, js = write_results(measured, day=datetime.now(UTC).date(), gold_dir=gold_dir)
+    except GoldError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    for name, m in measured.items():
+        r = m.result
+        p, rc = r.weighted.precision, r.weighted.recall
+        typer.echo(
+            f"{name:<14} items {r.items:>4}  precision "
+            + ("-" if p is None else f"{p:.0%}")
+            + "  recall "
+            + ("-" if rc is None else f"{rc:.0%}")
+            + ("" if m.groups_match else "  (groups differ from the sample)")
+        )
+    typer.echo(f"written: {md.name}, {js.name}")
 
 
 @app.command("serve")
