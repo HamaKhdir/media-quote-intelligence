@@ -19,7 +19,7 @@ from quotes.db.models import (
     Reverification,
     Run,
 )
-from quotes.web.views import LONDON
+from quotes.report.render import LONDON
 
 PAGE_SIZE = 50
 CSV_LIMIT = 10_000

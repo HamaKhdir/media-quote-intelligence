@@ -2,7 +2,9 @@
 
 Collects verbatim media quotes about Russia's war on Ukraine, verifies them deterministically, and publishes a daily 14-day Markdown briefing. Every quote can be traced back to the exact bytes it came from.
 
-> **Status:** S1, S2, S5, S6 and S7 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only dashboard over the reports, the runs and the database, and an [evaluation](#evaluation) against a hand-labelled gold set. See [Roadmap](#roadmap) for what comes next.
+> **Status:** S1, S2, S5, S6, S7 and S8 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only [React dashboard](#dashboard) over the reports, the runs and the database, and an [evaluation](#evaluation) against a hand-labelled gold set. See [Roadmap](#roadmap) for what comes next.
+
+![The dashboard overview: quotes in reports, LLM spend against the daily budget, 30 days of activity, the latest report and the last run](docs/screenshots/overview.png)
 
 The task brief is kept verbatim in [`docs/original/TEST_TASK.md`](docs/original/TEST_TASK.md).
 
@@ -102,7 +104,7 @@ The first `quotes claims` run downloads the embedding model (about 65 MB) into `
 
 ## Dashboard
 
-`quotes serve` starts a read-only dashboard on `http://127.0.0.1:8000`. It covers the three things the brief names: the latest Markdown files, the logs and the database.
+`quotes serve` starts a read-only dashboard on `http://127.0.0.1:8000` (the home address opens `/app/`). It covers the three things the brief names: the latest Markdown files, the logs and the database.
 
 The main interface is a React app at **`http://127.0.0.1:8000/app/`** with an overview (totals, LLM spend against the daily budget, 30 days of activity), a report reader, quote search with the audit trail of each quote, the run log, and the evaluation results. It is built once, then served by the same Python server:
 
@@ -115,23 +117,26 @@ npm run dev                       # optional: live-reloading dev server on :5173
 
 Stack: React 19, TypeScript (strict), Vite, Tailwind CSS, TanStack Query and React Router. The TypeScript types are generated from the API's OpenAPI document (`npm run gen:api`), and CI fails if the Python response models and the frontend types ever drift apart. Charts are plain SVG; no chart library and no external fonts or CDNs.
 
-The original server-rendered pages remain, with no JavaScript at all:
-
 | Page | What it shows |
 |---|---|
-| `/reports` | Daily reports and rebuilt reports of past days, each rendered as a page and downloadable as `.md` |
-| `/runs` | Every run with its type, status, duration, steps, number of LLM calls and cost; total spend today and all time |
-| `/runs/{id}` | One run: its parameters, the statistics of each step, the error if it failed, and every LLM call with prompt version, tokens, cost and latency |
-| `/quotes` | Search over all verified quotes by text, speaker, state (shown, duplicate, superseded, withdrawn) and publication dates, 50 per page; `/quotes.csv` downloads the same selection |
-| `/quotes/{id}` | The audit trail of one quote: every stored field, the result of each check V1–V10, its claim, its duplicates, and every obsolescence pair with the model's verdict and reason |
+| Overview | Quotes in reports, today's and all-time LLM spend against the daily budget, 30 days of quotes and spend, the latest report, the last run, and the state of every stored quote |
+| Reports | Daily reports and rebuilt reports of past days, rendered for reading and downloadable as the raw `.md` file |
+| Quotes | Search by text, speaker, state (shown, duplicate, superseded, withdrawn) and publication dates, 50 per page; the search lives in the address, so it can be shared; **Download CSV** exports the same selection |
+| Quote | The audit trail of one quote: every stored field, the result of each check V1–V10, its claim, the quotes that repeat it, and every duplicate and obsolescence comparison with the model's verdict and reason |
+| Runs | Every run with its type, status, duration, steps, LLM calls and cost; one run shows its parameters, the statistics of each step, the error if it failed, and every LLM call with prompt version, tokens, cost and latency |
+| Evaluation | Precision and recall of each decision with their bounds, the sample counts, and agreement between the two labellers |
 
-The same data is served as JSON under `/api/` (overview, reports, runs, quotes, quote audit trail, evaluation results), described by the OpenAPI document at `/openapi.json`. The response shapes are Pydantic models in [`web/schemas.py`](backend/src/quotes/web/schemas.py); both the pages and the API share one module for the database session, report paths and search filters, so the rules below hold for both.
+![The audit trail of one quote: the ten checks it passed, its metadata, its claim and the two quotes that repeat it](docs/screenshots/quote.png)
+
+![Evaluation results: precision and recall with bounds, sample counts and Cohen's kappa for each of the four decisions](docs/screenshots/evaluation.png)
+
+The app reads everything from a JSON API under `/api/` (overview, reports, runs, quotes, quote audit trail, evaluation results), described by the OpenAPI document at `/openapi.json`. The response shapes are Pydantic models in [`web/schemas.py`](backend/src/quotes/web/schemas.py). Besides the API, the server offers only the raw report files (`/reports/{day}.md`, `/rebuilt/{day}.md`) and the CSV export (`/quotes.csv`); these share one module with the API for the database session, report paths and search filters, so the rules below hold for all of them.
 
 Design choices:
 
 - **Read-only.** Every route is a `GET` and the database session is always rolled back, so no page can change data. There is no "run now" button: the pipeline is started from the command line or a scheduler.
 - **No free SQL box.** "Access the database" is met with filters, a per-quote page and a CSV download instead. Filter values are bound parameters, and `%` and `_` in a search text are escaped.
-- **No external assets, nothing inline.** The React app's Content-Security-Policy allows only this site's own scripts, styles and API (`script-src 'self'`, no `unsafe-inline`). React escapes every database text; reports are rendered with `react-markdown` with raw HTML dropped, and a lint rule forbids `dangerouslySetInnerHTML`. Links to articles open in a new tab with `rel="noopener noreferrer"`. The server-rendered pages send `default-src 'none'` with inline styles only; their Markdown is sanitised with nh3.
+- **No external assets, nothing inline.** The React app's Content-Security-Policy allows only this site's own scripts, styles and API (`script-src 'self'`, no `unsafe-inline`). React escapes every database text; reports are rendered with `react-markdown` with raw HTML dropped, and a lint rule forbids `dangerouslySetInnerHTML`. Links to articles open in a new tab with `rel="noopener noreferrer"`. Every other response (JSON, CSV, Markdown files) sends `default-src 'none'`, so it can load nothing.
 - **CSV cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe**, so a quote can never run as a spreadsheet formula. A download holds at most 10,000 rows.
 - **Localhost only, no login.** Authentication and roles belong with deployment (S3), which the brief does not require.
 
@@ -212,7 +217,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router; tested with Vitest and Testing Library against a mocked API.
 - Quality gates in [CI](.github/workflows/ci.yml): ruff (including bandit security rules), mypy `--strict`, import contracts, pytest with coverage, migrations on a real Postgres, gitleaks over the full history, and pip-audit; for the frontend, generated API types up to date, `tsc` strict, ESLint (type-checked rules), Vitest, a production build and npm audit.
 - Tests never touch the network or spend money: HTTP is mocked with respx and the LLM with a fake client. Fixtures are synthetic (no copyrighted article text in the repository).
-- The dashboard binds to localhost, sanitises rendered HTML with nh3, rejects path traversal and sends a strict Content-Security-Policy.
+- The dashboard binds to localhost, renders no raw HTML, rejects path traversal and sends a strict Content-Security-Policy.
 
 ## Roadmap
 
@@ -225,8 +230,9 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S5 ✅ | Full report: claim-based obsolescence, checked LLM section summaries, "new since yesterday", re-verification, rebuild of any past day |
 | S6 ✅ | Dashboard: reports (daily and rebuilt), runs with LLM calls and cost, quote search with CSV download, per-quote audit trail |
 | S7 ✅ | Evaluation: labelling guide, 243-item gold set with two blind labellers and Cohen's kappa, locked by hash; precision and recall weighted by sample group |
+| S8 ✅ | React and TypeScript dashboard on a typed JSON API, replacing the server-rendered pages |
 | S3 | Deployment with invite-only authentication and roles (moved to the end: not required by the brief) |
-| S8–S10 | Extras, hardening, documentation |
+| S9–S10 | Hardening and documentation |
 
 ---
 
