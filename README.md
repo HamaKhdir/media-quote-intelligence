@@ -2,7 +2,7 @@
 
 Collects verbatim media quotes about Russia's war on Ukraine, verifies them deterministically, and publishes a daily 14-day Markdown briefing. Every quote can be traced back to the exact bytes it came from.
 
-> **Status:** S1, S2, S5 and S6 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only dashboard over the reports, the runs and the database. See [Roadmap](#roadmap) for what comes next.
+> **Status:** S1, S2, S5, S6 and S7 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only dashboard over the reports, the runs and the database, and an [evaluation](#evaluation) against a hand-labelled gold set. See [Roadmap](#roadmap) for what comes next.
 
 The task brief is kept verbatim in [`docs/original/TEST_TASK.md`](docs/original/TEST_TASK.md).
 
@@ -58,6 +58,7 @@ From the S1 live runs (Claude Haiku 5.5 for selection, `effort: low`):
 | Judging 658 obsolescence pairs over the whole history (20 quotes superseded) | $0.048 |
 | Section summaries for one report, written and checked (7 sections, 12 to 24 calls including retries) | $0.005–0.010 |
 | Rebuilding the report of 20 Oct (274 quotes, 8 sections); a second rebuild of the same day | $0.015; $0 |
+| Second labeller for the 243-item gold set (Claude Sonnet, 25 calls) | $0.31 |
 
 Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, request ID). A daily budget guard stops the pipeline *before* spending once the limit is reached, and identical requests are replayed from the database at no cost.
 
@@ -112,6 +113,60 @@ Design choices:
 - **CSV cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe**, so a quote can never run as a spreadsheet formula. A download holds at most 10,000 rows.
 - **Localhost only, no login.** Authentication and roles belong with deployment (S3), which the brief does not require.
 
+## Evaluation
+
+The brief asks that all material articles and quotes be detected. That claim is measured, not asserted: the pipeline's recorded decisions are compared with a hand-labelled gold set of 243 items.
+
+| Task | Question | Items |
+|---|---|---:|
+| Articles | Is this listed article relevant to the war? | 40 |
+| Passages | Is this passage a material quote? | 103 |
+| Obsolescence | Does the newer quote make the older one obsolete? | 60 |
+| Duplicates | Do the two quotes report the same remark? | 40 |
+
+### How the gold set was made
+
+1. **Rules first.** [`eval/LABELING_GUIDE.md`](eval/LABELING_GUIDE.md) defines every answer, with examples and a tie-break per task, and was written before any item was labelled.
+2. **Seeded sample.** `quotes eval sample` draws the items with a fixed seed, in groups (for example: articles the rules kept, near misses, articles that matched nothing). The real size of each group is recorded in [`eval/gold/SAMPLE.json`](eval/gold/SAMPLE.json), so rates can be weighted back to the real data. The gold files hold URLs and character offsets, never article text.
+3. **Two blind labellers.** The author labelled every item by hand (`quotes eval label`) without seeing the pipeline's decision. Claude Sonnet then answered the same questions from the guide (`quotes eval second`); the pipeline runs on Haiku, so the second labeller is not the system under test. Neither saw the other's answers. The human labels were committed before the second labeller ran.
+4. **Agreement before adjudication** (`quotes eval agreement`), as Cohen's kappa: articles 0.79, passages 0.46, duplicates 0.40, obsolescence 0.06.
+5. **Disputes settled by hand.** Where the two agreed (166 items) that answer is final. The 77 disputes were settled by the author, reading the second labeller's reason (`quotes eval resolve`): the first answer was kept in 10 and changed in 67.
+6. **Locked.** `quotes eval lock` records the sha256 of each gold file in [`eval/gold/LOCK.json`](eval/gold/LOCK.json); measurement refuses a file that changed afterwards.
+
+### Results
+
+`quotes eval measure` reads back the system's decision for every item (relevance rules, model selection, obsolescence and duplicate verdicts, the exact-text rule) and writes [`eval/results/2026-12-11.md`](eval/results/2026-12-11.md). No model is called. Rates are weighted by group size; brackets are conservative bounds, wider than 95% intervals.
+
+| Task | Precision | Recall | What it means |
+|---|---|---|---|
+| Articles | 80% (58–92%) | 100% (19–100%) | 4 of the 20 articles kept were not relevant. No refused article was relevant, but only 16 of 374 refusals were checked, so a high recall is not shown. |
+| Passages | 65% (48–79%) | 59% (42–74%) | The model missed 15 of 37 material passages and selected 12 that are not. **The largest gap against the brief.** |
+| Obsolescence | 50% (30–70%) | 47% (9–88%) | Half of the quotes hidden as superseded were still current, the more harmful error. The gold set itself is weak here (kappa 0.06). |
+| Duplicates | 89% (66–95%) | 72% (45–89%) | Few distinct quotes hidden; some repeats still shown twice. |
+
+Precision: of the items the system said yes to, the share that are yes in the gold set. Recall: of the gold yeses, the share the system found.
+
+### Known limitations
+
+- **The labeller built the system.** The written guide, the blind second labeller and the lock reduce that bias; they do not remove it.
+- **The first pass read some rules loosely.** In the duplicates task several first answers treated "same topic" as "same remark"; 9 of the 12 disputes there were settled against the first answer. In the passages task 29 of 30 disputes were settled the second labeller's way. That is either careful re-reading or anchoring on the shown reason; the data cannot tell them apart.
+- **Unequal views of an article.** For article relevance the person could open the article; the second labeller saw only the headline, URL and date.
+- **Narrow article sample.** All 40 articles come from one day's BBC listings, and only 4 near misses existed that day.
+- **Hard cases on purpose.** The obsolescence "judged current" group is the 40 closest of 630 pairs, not a random draw, so its weighted recall is pessimistic.
+- **Extraction recall not measured.** Passages are measured among the candidates the code extracted from 12 random articles; no passage was added as missed, so what the extractor never offers is not counted. Intervals ignore that passages cluster by article.
+- **Small sets.** The results show where the system is weak; they are not statistical proof.
+- **No tuning on the gold set.** The prompts were written before it. Improving them needs a separate development sample; otherwise these numbers stop meaning anything.
+
+### Reproduce
+
+```bash
+cd backend
+uv run quotes eval agreement   # kappa between the two labellers
+uv run quotes eval measure     # needs the database; checks the lock, writes eval/results/
+```
+
+`eval agreement` needs only the gold files. Everything else (`eval label`, `eval second`, `eval resolve`, `eval measure`) needs the local database, because gold items point into stored articles and the system's decisions are read from it. The second labeller cost $0.31 (25 calls); measurement costs nothing.
+
 ## Database
 
 Postgres, managed by Alembic migrations (reversible; CI runs up → down → up and `alembic check`).
@@ -146,7 +201,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
 | S5 ✅ | Full report: claim-based obsolescence, checked LLM section summaries, "new since yesterday", re-verification, rebuild of any past day |
 | S6 ✅ | Dashboard: reports (daily and rebuilt), runs with LLM calls and cost, quote search with CSV download, per-quote audit trail |
-| S7 | Evaluation against a hand-labelled gold set |
+| S7 ✅ | Evaluation: labelling guide, 243-item gold set with two blind labellers and Cohen's kappa, locked by hash; precision and recall weighted by sample group |
 | S3 | Deployment with invite-only authentication and roles (moved to the end: not required by the brief) |
 | S8–S10 | Extras, hardening, documentation |
 
