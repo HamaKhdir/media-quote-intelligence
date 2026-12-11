@@ -2,7 +2,7 @@
 
 Collects verbatim media quotes about Russia's war on Ukraine, verifies them deterministically, and publishes a daily 14-day Markdown briefing. Every quote can be traced back to the exact bytes it came from.
 
-> **Status:** S1, S2, S5, S6, S7, S8 and S9 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only [React dashboard](#dashboard) over the reports, the runs and the database, and an [evaluation](#evaluation) against a hand-labelled gold set. See [Roadmap](#roadmap) for what comes next.
+> **Status:** S1, S2, S5, S6, S7, S8, S9 and S10 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only [React dashboard](#dashboard) over the reports, the runs and the database, and an [evaluation](#evaluation) against a hand-labelled gold set. See [Roadmap](#roadmap) for what comes next.
 
 ![The dashboard overview: quotes in reports, LLM spend against the daily budget, 30 days of activity, the latest report and the last run](docs/screenshots/overview.png)
 
@@ -181,7 +181,7 @@ The app reads everything from a JSON API under `/api/` (overview, reports, runs,
 
 Design choices:
 
-- **Read-only.** Every route is a `GET` and the database session is always rolled back, so no page can change data. There is no "run now" button: the pipeline is started from the command line or a scheduler.
+- **Read-only.** Every route is a `GET`, the database session is always rolled back, and on Postgres every dashboard transaction is `READ ONLY`, so the database itself refuses a write. There is no "run now" button: the pipeline is started from the command line or a scheduler.
 - **No free SQL box.** "Access the database" is met with filters, a per-quote page and a CSV download instead. Filter values are bound parameters, and `%` and `_` in a search text are escaped.
 - **No external assets, nothing inline.** The React app's Content-Security-Policy allows only this site's own scripts, styles and API (`script-src 'self'`, no `unsafe-inline`). React escapes every database text; reports are rendered with `react-markdown` with raw HTML dropped, and a lint rule forbids `dangerouslySetInnerHTML`. Links to articles open in a new tab with `rel="noopener noreferrer"`. Every other response (JSON, CSV, Markdown files) sends `default-src 'none'`, so it can load nothing.
 - **CSV cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe**, so a quote can never run as a spreadsheet formula. A download holds at most 10,000 rows.
@@ -262,7 +262,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 
 - Python 3.12, SQLAlchemy 2, Alembic, httpx, trafilatura, extruct, Typer, FastAPI, the official Anthropic SDK.
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router; tested with Vitest and Testing Library against a mocked API.
-- Quality gates in [CI](.github/workflows/ci.yml): ruff (including bandit security rules), mypy `--strict`, import contracts, pytest with coverage, migrations on a real Postgres, gitleaks over the full history, and pip-audit; for the frontend, generated API types up to date, `tsc` strict, ESLint (type-checked rules), Vitest, a production build and npm audit.
+- Quality gates in [CI](.github/workflows/ci.yml): ruff (including bandit security rules), mypy `--strict`, import contracts, pytest with coverage, migrations and integration tests on a real Postgres, gitleaks over the full history, and pip-audit; for the frontend, generated API types up to date, `tsc` strict, ESLint (type-checked rules), Vitest, a production build and npm audit.
 - Tests never touch the network or spend money: HTTP is mocked with respx and the LLM with a fake client. Fixtures are synthetic (no copyrighted article text in the repository).
 - The dashboard binds to localhost, renders no raw HTML, rejects path traversal and sends a strict Content-Security-Policy. What is trusted, what is not, and what is not covered yet: [`SECURITY.md`](SECURITY.md).
 
@@ -280,7 +280,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S8 ✅ | React and TypeScript dashboard on a typed JSON API, replacing the server-rendered pages |
 | S3 | Deployment with invite-only authentication and roles (moved to the end: not required by the brief) |
 | S9 ✅ | Documentation: security model, architecture decision records, pipeline diagram, a quick start tested from a fresh clone |
-| S10 | Hardening |
+| S10 ✅ | Hardening: a size cap on downloads, read-only database transactions for the dashboard proven by an integration test on Postgres |
 
 ---
 

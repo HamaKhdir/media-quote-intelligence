@@ -5,6 +5,8 @@ Guarantees for every request:
 - at most one request per host every `per_host_delay_s` seconds;
 - transient failures (network errors, 429, 5xx) are retried with exponential
   backoff, honouring Retry-After when the server sends it;
+- a response larger than `max_bytes` is refused while it downloads, so a
+  broken or hostile server cannot fill memory or disk;
 - every successful page is stored as a raw snapshot named by its SHA-256,
   which is the audit trail behind each quote.
 """
@@ -34,6 +36,7 @@ log = get_logger(__name__)
 
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_AFTER_S = 120.0
+MAX_BYTES = 10_000_000  # article pages are under 1 MB; sitemaps a few MB
 
 
 class FetchError(Exception):
@@ -41,6 +44,10 @@ class FetchError(Exception):
 
 
 class DisallowedByRobots(FetchError):
+    pass
+
+
+class TooLarge(FetchError):
     pass
 
 
@@ -91,12 +98,14 @@ class Fetcher:
         timeout_s: float = 30.0,
         per_host_delay_s: float = 1.0,
         max_attempts: int = 4,
+        max_bytes: int = MAX_BYTES,
         client: httpx.Client | None = None,
     ) -> None:
         self.user_agent = user_agent
         self.snapshots_dir = snapshots_dir
         self.per_host_delay_s = per_host_delay_s
         self.max_attempts = max_attempts
+        self.max_bytes = max_bytes
         self._client = client or httpx.Client(
             headers={"User-Agent": user_agent},
             timeout=httpx.Timeout(timeout_s, connect=min(timeout_s, 15.0)),
@@ -115,7 +124,7 @@ class Fetcher:
         if not self.allowed(url):
             raise DisallowedByRobots(f"robots.txt disallows {url}")
         try:
-            resp = self._get_with_retries(url)
+            resp, content = self._get_with_retries(url)
         except _Retryable as exc:
             raise FetchError(f"gave up after {self.max_attempts} attempts: {exc}") from exc
         except httpx.HTTPError as exc:
@@ -123,9 +132,9 @@ class Fetcher:
         if resp.status_code >= 400:
             raise FetchError(f"HTTP {resp.status_code} for {url}")
 
-        digest = hashlib.sha256(resp.content).hexdigest()
-        path = self._store_snapshot(url, digest, resp.content) if snapshot else Path()
-        return FetchResult(url, str(resp.url), resp.status_code, resp.content, digest, path)
+        digest = hashlib.sha256(content).hexdigest()
+        path = self._store_snapshot(url, digest, content) if snapshot else Path()
+        return FetchResult(url, str(resp.url), resp.status_code, content, digest, path)
 
     def close(self) -> None:
         self._client.close()
@@ -138,24 +147,36 @@ class Fetcher:
 
     # ------------------------------------------------------------- private ---
 
-    def _get_with_retries(self, url: str) -> httpx.Response:
+    def _get_with_retries(self, url: str) -> tuple[httpx.Response, bytes]:
         @retry(
             retry=retry_if_exception_type((_Retryable, httpx.TransportError)),
             stop=stop_after_attempt(self.max_attempts),
             wait=_wait,
             reraise=True,
         )
-        def attempt() -> httpx.Response:
+        def attempt() -> tuple[httpx.Response, bytes]:
             self._throttle(url)
-            resp = self._client.get(url)
-            if resp.status_code in RETRYABLE_STATUS:
-                log.warning("fetch.retryable", url=url, status=resp.status_code)
-                raise _Retryable(
-                    resp.status_code, _parse_retry_after(resp.headers.get("Retry-After"))
-                )
-            return resp
+            with self._client.stream("GET", url) as resp:
+                if resp.status_code in RETRYABLE_STATUS:
+                    log.warning("fetch.retryable", url=url, status=resp.status_code)
+                    raise _Retryable(
+                        resp.status_code, _parse_retry_after(resp.headers.get("Retry-After"))
+                    )
+                return resp, self._read_capped(url, resp)
 
         return attempt()
+
+    def _read_capped(self, url: str, resp: httpx.Response) -> bytes:
+        """The body, refused as soon as it passes max_bytes (whatever the headers claim)."""
+        declared = resp.headers.get("Content-Length", "")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            raise TooLarge(f"{url} declares {declared} bytes, more than {self.max_bytes}")
+        body = bytearray()
+        for chunk in resp.iter_bytes():
+            body += chunk
+            if len(body) > self.max_bytes:
+                raise TooLarge(f"{url} is larger than {self.max_bytes} bytes")
+        return bytes(body)
 
     def _throttle(self, url: str) -> None:
         """Keep at least per_host_delay_s between two requests to the same host."""

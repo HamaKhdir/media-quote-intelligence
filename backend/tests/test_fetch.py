@@ -7,7 +7,7 @@ import httpx
 import pytest
 import respx
 
-from quotes.fetch.http import DisallowedByRobots, Fetcher, FetchError
+from quotes.fetch.http import DisallowedByRobots, Fetcher, FetchError, TooLarge
 
 UA = "media-quote-intelligence/test"
 ROBOTS_OK = "User-agent: *\nDisallow: /private/\n"
@@ -92,3 +92,34 @@ def test_robots_is_fetched_once_per_host(fetcher: Fetcher) -> None:
     for i in range(3):
         fetcher.get(f"https://site.test/p{i}", snapshot=False)
     assert robots.call_count == 1
+
+
+@respx.mock
+def test_a_body_larger_than_the_cap_is_refused_while_it_downloads(tmp_path: Path) -> None:
+    fetcher = Fetcher(user_agent=UA, snapshots_dir=tmp_path, per_host_delay_s=0, max_bytes=1000)
+    respx.get("https://site.test/robots.txt").respond(200, text=ROBOTS_OK)
+    # No Content-Length: the body arrives in chunks and the cap is counted as it grows.
+    chunks = iter([b"x" * 600, b"x" * 600, b"x" * 600])
+    respx.get("https://site.test/big").mock(return_value=httpx.Response(200, content=chunks))
+    with pytest.raises(TooLarge, match="larger than 1000 bytes"):
+        fetcher.get("https://site.test/big")
+    assert next(chunks) == b"x" * 600  # it stopped reading after the second chunk
+    assert list(tmp_path.rglob("*.html")) == []  # nothing stored
+
+
+@respx.mock
+def test_a_declared_size_over_the_cap_is_refused_before_reading(tmp_path: Path) -> None:
+    fetcher = Fetcher(user_agent=UA, snapshots_dir=tmp_path, per_host_delay_s=0, max_bytes=1000)
+    respx.get("https://site.test/robots.txt").respond(200, text=ROBOTS_OK)
+    route = respx.get("https://site.test/big").respond(200, content=b"x" * 5000)
+    with pytest.raises(TooLarge, match="declares 5000 bytes"):
+        fetcher.get("https://site.test/big")
+    assert route.call_count == 1  # refused, not retried
+
+
+@respx.mock
+def test_a_body_at_the_cap_is_accepted(tmp_path: Path) -> None:
+    fetcher = Fetcher(user_agent=UA, snapshots_dir=tmp_path, per_host_delay_s=0, max_bytes=1000)
+    respx.get("https://site.test/robots.txt").respond(200, text=ROBOTS_OK)
+    respx.get("https://site.test/ok").respond(200, content=b"x" * 1000)
+    assert len(fetcher.get("https://site.test/ok").content) == 1000

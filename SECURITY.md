@@ -35,6 +35,7 @@ The worst an injected article can do is make the model choose badly among real q
 - Only URLs that match the source's article pattern are fetched; for BBC this is `https://www.bbc.co.uk/news/articles/<id>` ([`sources/bbc.py`](backend/src/quotes/sources/bbc.py), [`pipeline/collect.py`](backend/src/quotes/pipeline/collect.py)).
 - A redirect is followed, but check V7 rejects any quote whose canonical URL is not on the source's own domain or whose page did not return HTTP 200.
 - robots.txt is obeyed, and the collector fails closed if it cannot be read. Requests are throttled per host and time out ([`fetch/http.py`](backend/src/quotes/fetch/http.py)).
+- A response over 10 MB is refused: at once if its declared size is larger, otherwise as soon as the download passes the limit, and nothing is stored. Article pages are under 1 MB.
 
 ### 3. Secrets leak
 
@@ -45,6 +46,7 @@ The worst an injected article can do is make the model choose badly among real q
 ### 4. The dashboard is used against its user or the data
 
 - **Read-only by construction.** Every route is a `GET` (tests check that `POST`, `PUT`, `DELETE` and `PATCH` return 405). The database session is always rolled back.
+- **Read-only in the database, too.** On Postgres every dashboard transaction is `READ ONLY`, so Postgres itself refuses any write, whatever the code does. An integration test in CI's Postgres job proves it, and that the connection is writable again once it returns to the pool ([`web/common.py`](backend/src/quotes/web/common.py), [`tests/test_postgres.py`](backend/tests/test_postgres.py)).
 - **No free SQL.** Search values are bound parameters, `%` and `_` in search text are escaped, and lengths and dates are validated ([`web/common.py`](backend/src/quotes/web/common.py)).
 - **No path traversal.** Report names must match `YYYY-MM-DD`. App files must resolve inside the build folder.
 - **No injected script.** React escapes every database text; reports are rendered with raw HTML dropped; a lint rule forbids `dangerouslySetInnerHTML`. The Content-Security-Policy allows only this site's own scripts and styles, nothing inline, and `frame-ancestors 'none'`. JSON, CSV and Markdown responses send `default-src 'none'`.
@@ -65,5 +67,4 @@ The worst an injected article can do is make the model choose badly among real q
 ## Not covered yet
 
 - **Authentication.** The dashboard binds to `127.0.0.1` and has no login. It must not be exposed to a network as it is. Invite-only accounts and roles belong with deployment (slice S3), which the brief does not require.
-- **Size limits on fetched pages.** Pages come only from one known news site, but the collector does not yet cap the size of a response.
-- **Database credentials** are a single owner role. A deployment would add a read-only role for the dashboard.
+- **Database credentials** are a single owner role. The dashboard's transactions are read-only, but a deployment would still give the dashboard its own role with `SELECT` rights only, so that its password cannot write either.
