@@ -2,7 +2,7 @@
 
 Both read the same database session, the same report files and the same
 search filters, so the security rules live in one place:
-- the session never commits;
+- the session never commits, and on Postgres every transaction is READ ONLY;
 - report names must match YYYY-MM-DD, so a path never leaves the folder;
 - search values are length-limited and dates must be YYYY-MM-DD.
 """
@@ -18,6 +18,7 @@ from typing import Annotated
 from urllib.parse import urlencode
 
 from fastapi import Depends, HTTPException, Query
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from quotes.config import REPO_ROOT, get_settings
@@ -27,9 +28,23 @@ from quotes.web.queries import PAGE_SIZE, STATES, QuoteFilter
 NAME = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def read_only_engine() -> Engine:
+    """The shared engine, with every transaction marked READ ONLY on Postgres.
+
+    The database itself then refuses any INSERT, UPDATE, DELETE or DDL from
+    the dashboard, whatever the code does. The setting belongs to the
+    connection only while the dashboard holds it, and is reset when the
+    connection goes back to the pool.
+    """
+    engine = get_engine()
+    if engine.dialect.name == "postgresql":
+        return engine.execution_options(postgresql_readonly=True)
+    return engine
+
+
 def get_session() -> Iterator[Session]:
-    """A session that never commits: the dashboard only reads."""
-    session = sessionmaker(bind=get_engine())()
+    """A read-only session that never commits: the dashboard only reads."""
+    session = sessionmaker(bind=read_only_engine())()
     try:
         yield session
     finally:

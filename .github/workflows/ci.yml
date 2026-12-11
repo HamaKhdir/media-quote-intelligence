@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**", "fix/**", "spike/**"]
+    branches: [main, "feat/**", "fix/**", "docs/**", "spike/**"]
   pull_request:
 
 # Least privilege: CI only needs to read the code.
@@ -77,6 +77,8 @@ jobs:
         run: uv run alembic check
       - name: Downgrade to base and back (migrations are reversible)
         run: uv run alembic downgrade base && uv run alembic upgrade head
+      - name: Integration tests (the dashboard cannot write to the database)
+        run: uv run pytest -q -m integration
 
   frontend:
     name: Frontend (types, lint, tests, build)
