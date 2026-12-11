@@ -322,7 +322,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         '# Latest report\n\n- "quote" <script>alert(1)</script> [link](https://www.bbc.co.uk/x)\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr("quotes.web.app.reports_dir", lambda: reports)
+    monkeypatch.setattr("quotes.web.common.reports_dir", lambda: reports)
     from quotes.web.app import app
 
     return TestClient(app)

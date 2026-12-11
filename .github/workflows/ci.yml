@@ -78,6 +78,40 @@ jobs:
       - name: Downgrade to base and back (migrations are reversible)
         run: uv run alembic downgrade base && uv run alembic upgrade head
 
+  frontend:
+    name: Frontend (types, lint, tests, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install (locked)
+        run: npm ci
+      # The backend test suite checks that openapi.json matches the API; this
+      # checks that the TypeScript types match openapi.json. Together they
+      # keep the frontend in step with the Python response models.
+      - name: Generated API types are up to date
+        run: |
+          npx openapi-typescript openapi.json -o /tmp/schema.ts
+          diff -u src/api/schema.ts /tmp/schema.ts
+      - name: TypeScript (strict)
+        run: npm run typecheck
+      - name: ESLint
+        run: npm run lint
+      - name: Tests (Vitest)
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Known vulnerabilities in runtime dependencies (npm audit)
+        run: npm audit --omit=dev --audit-level=high
+
   security:
     name: Secrets and dependency audit
     runs-on: ubuntu-latest

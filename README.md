@@ -71,7 +71,7 @@ Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, re
 
 ## Quick start
 
-Requirements: Docker, [uv](https://docs.astral.sh/uv/), Python 3.12.
+Requirements: Docker, [uv](https://docs.astral.sh/uv/), Python 3.12, and Node.js 22 for the dashboard.
 
 ```bash
 cp .env.example .env              # then set POSTGRES_PASSWORD and QUOTES_ANTHROPIC_API_KEY
@@ -81,7 +81,7 @@ uv sync
 uv run alembic upgrade head
 uv run quotes run-daily           # collect → candidates → select → verify → claims → re-verify → obsolescence → report
 uv run quotes report --as-of 2026-10-20   # rebuild the report of a past day (add --no-summaries for no LLM cost)
-uv run quotes serve               # dashboard on http://127.0.0.1:8000
+uv run quotes serve               # dashboard on http://127.0.0.1:8000/app/ (build it first, see Dashboard)
 ```
 
 Each step can also run on its own: `quotes collect`, `extract-candidates`, `select`, `promote`, `report`. Every step is idempotent, and every run is recorded in the `runs` table, failures included.
@@ -104,6 +104,19 @@ The first `quotes claims` run downloads the embedding model (about 65 MB) into `
 
 `quotes serve` starts a read-only dashboard on `http://127.0.0.1:8000`. It covers the three things the brief names: the latest Markdown files, the logs and the database.
 
+The main interface is a React app at **`http://127.0.0.1:8000/app/`** with an overview (totals, LLM spend against the daily budget, 30 days of activity), a report reader, quote search with the audit trail of each quote, the run log, and the evaluation results. It is built once, then served by the same Python server:
+
+```bash
+cd frontend
+npm ci
+npm run build                     # writes frontend/dist, served at /app/
+npm run dev                       # optional: live-reloading dev server on :5173, API proxied to :8000
+```
+
+Stack: React 19, TypeScript (strict), Vite, Tailwind CSS, TanStack Query and React Router. The TypeScript types are generated from the API's OpenAPI document (`npm run gen:api`), and CI fails if the Python response models and the frontend types ever drift apart. Charts are plain SVG; no chart library and no external fonts or CDNs.
+
+The original server-rendered pages remain, with no JavaScript at all:
+
 | Page | What it shows |
 |---|---|
 | `/reports` | Daily reports and rebuilt reports of past days, each rendered as a page and downloadable as `.md` |
@@ -112,11 +125,13 @@ The first `quotes claims` run downloads the embedding model (about 65 MB) into `
 | `/quotes` | Search over all verified quotes by text, speaker, state (shown, duplicate, superseded, withdrawn) and publication dates, 50 per page; `/quotes.csv` downloads the same selection |
 | `/quotes/{id}` | The audit trail of one quote: every stored field, the result of each check V1–V10, its claim, its duplicates, and every obsolescence pair with the model's verdict and reason |
 
+The same data is served as JSON under `/api/` (overview, reports, runs, quotes, quote audit trail, evaluation results), described by the OpenAPI document at `/openapi.json`. The response shapes are Pydantic models in [`web/schemas.py`](backend/src/quotes/web/schemas.py); both the pages and the API share one module for the database session, report paths and search filters, so the rules below hold for both.
+
 Design choices:
 
 - **Read-only.** Every route is a `GET` and the database session is always rolled back, so no page can change data. There is no "run now" button: the pipeline is started from the command line or a scheduler.
 - **No free SQL box.** "Access the database" is met with filters, a per-quote page and a CSV download instead. Filter values are bound parameters, and `%` and `_` in a search text are escaped.
-- **No JavaScript and no external assets.** The Content-Security-Policy is `default-src 'none'` with inline styles only. All database text is HTML-escaped; rendered Markdown is sanitised with nh3.
+- **No external assets, nothing inline.** The React app's Content-Security-Policy allows only this site's own scripts, styles and API (`script-src 'self'`, no `unsafe-inline`). React escapes every database text; reports are rendered with `react-markdown` with raw HTML dropped, and a lint rule forbids `dangerouslySetInnerHTML`. Links to articles open in a new tab with `rel="noopener noreferrer"`. The server-rendered pages send `default-src 'none'` with inline styles only; their Markdown is sanitised with nh3.
 - **CSV cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe**, so a quote can never run as a spreadsheet formula. A download holds at most 10,000 rows.
 - **Localhost only, no login.** Authentication and roles belong with deployment (S3), which the brief does not require.
 
@@ -194,7 +209,8 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 ## Engineering
 
 - Python 3.12, SQLAlchemy 2, Alembic, httpx, trafilatura, extruct, Typer, FastAPI, the official Anthropic SDK.
-- Quality gates in [CI](.github/workflows/ci.yml): ruff (including bandit security rules), mypy `--strict`, import contracts, pytest with coverage, migrations on a real Postgres, gitleaks over the full history, and pip-audit.
+- Frontend: React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router; tested with Vitest and Testing Library against a mocked API.
+- Quality gates in [CI](.github/workflows/ci.yml): ruff (including bandit security rules), mypy `--strict`, import contracts, pytest with coverage, migrations on a real Postgres, gitleaks over the full history, and pip-audit; for the frontend, generated API types up to date, `tsc` strict, ESLint (type-checked rules), Vitest, a production build and npm audit.
 - Tests never touch the network or spend money: HTTP is mocked with respx and the LLM with a fake client. Fixtures are synthetic (no copyrighted article text in the repository).
 - The dashboard binds to localhost, sanitises rendered HTML with nh3, rejects path traversal and sends a strict Content-Security-Policy.
 
