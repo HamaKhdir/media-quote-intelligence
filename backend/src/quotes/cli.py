@@ -24,7 +24,7 @@ from quotes.db.models import Run, RunType, SectionSummary
 from quotes.discovery.relevance import default_scorer
 from quotes.evaluation import sample as sampling
 from quotes.evaluation.agreement import agreement
-from quotes.evaluation.gold import FILES, GOLD_DIR, GoldError, load
+from quotes.evaluation.gold import FILES, GOLD_DIR, GoldError, load, lock
 from quotes.evaluation.label import QUESTIONS, label_task
 from quotes.evaluation.second import resolve_task, second_label_task
 from quotes.fetch.http import Fetcher
@@ -527,6 +527,17 @@ def eval_resolve_cmd(
         f" {done.skipped} skipped"
         + (" (stopped; run the command again to continue)" if done.stopped else "")
     )
+
+
+@eval_app.command("lock")
+def eval_lock_cmd(gold_dir: GoldDirOption = GOLD_DIR) -> None:
+    """Record the hash of every complete gold file; measurements refuse a changed file."""
+    try:
+        hashes = lock(gold_dir)
+    except GoldError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    for name, digest in hashes.items():
+        typer.echo(f"{name}  sha256 {digest[:16]}...")
 
 
 @app.command("serve")
