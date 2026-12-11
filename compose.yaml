@@ -1,4 +1,4 @@
-# Local development stack. Production uses infra/compose.prod.yaml (S3).
+# Local development stack. A production setup belongs with deployment (slice S3).
 #   docker compose up -d db      # start Postgres only
 #   docker compose down          # stop (data is kept in the named volume)
 
