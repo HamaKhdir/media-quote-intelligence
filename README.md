@@ -38,9 +38,16 @@ This separation is an architectural rule, not just a convention: [import-linter]
 |---|---|
 | BBC News | ✅ In use. robots.txt allows it; discovery via RSS, news sitemap and topic pages; backfill via topic-page pagination. Text articles only: live pages and videos are not parsed yet. |
 | Reuters | ⏸ Not collected. Reuters' robots.txt prohibits automated collection without written consent. The adapter will target a licensed feed. Details: [`docs/spikes/S0-source-access.md`](docs/spikes/S0-source-access.md). |
-| The Guardian, ISW | Planned (S4) as additional authoritative sources. |
+| The Guardian | Not collected, by choice: this submission keeps to BBC. Adding it is feasible and simpler than BBC, see below. |
+| ISW | Not collected, by choice. |
 
 The collector identifies itself honestly, obeys robots.txt (it fails closed if robots.txt cannot be read), throttles per host, and retries only transient errors, honouring `Retry-After`.
+
+### Adding a source: The Guardian as the example
+
+Every source is an adapter that implements one small protocol, `SourceAdapter` in [`backend/src/quotes/sources/base.py`](backend/src/quotes/sources/base.py): list today's articles (`discover_daily`), list older ones for a backfill (`discover_since`), say which URLs are articles, and name the publication. Everything after an article is parsed into paragraphs (quote candidates, model selection, verification, claims, obsolescence, the report) does not know which source it came from. Two pieces are BBC-shaped today and would change: the command line creates the BBC adapter directly, where a small registry would choose adapters by source slug; and collection fetches HTML pages and parses them, where an API source would hand over its paragraphs directly.
+
+The Guardian would be easier to add than BBC was. It publishes an official content API (the Open Platform, with a free developer key) that returns structured JSON with each article's headline, URL, publication date and body text, and filters by date range, section and tag. Discovery and a backfill from 1 October 2026 would be paged API queries instead of RSS, sitemaps and topic pages, and no HTML would need parsing. The adapter would store the API response as the article's snapshot, so verification would still check every quote against stored source bytes. The API's terms of use would need checking for the intended use before collecting.
 
 ## Measured cost
 
@@ -198,7 +205,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S0 ✅ | Source access spike |
 | S1 ✅ | Walking skeleton |
 | S2 ✅ | Depth: full V1–V10 checks, publication names, key statements, claims and embeddings, claim-level dedup |
-| S4 🚧 | Backfill from 1 Oct 2026 and user-selected periods ✅, The Guardian and ISW as additional sources |
+| S4 ✅ | Backfill from 1 Oct 2026 and user-selected periods. Further sources not built by choice; how to add one is described under [Sources](#adding-a-source-the-guardian-as-the-example) |
 | S5 ✅ | Full report: claim-based obsolescence, checked LLM section summaries, "new since yesterday", re-verification, rebuild of any past day |
 | S6 ✅ | Dashboard: reports (daily and rebuilt), runs with LLM calls and cost, quote search with CSV download, per-quote audit trail |
 | S7 ✅ | Evaluation: labelling guide, 243-item gold set with two blind labellers and Cohen's kappa, locked by hash; precision and recall weighted by sample group |
