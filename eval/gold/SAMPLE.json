@@ -1,0 +1,62 @@
+{
+  "passages.jsonl": {
+    "seed": 20261207,
+    "items": 103,
+    "groups": {
+      "articles": {
+        "population": 174,
+        "sampled": 12
+      }
+    }
+  },
+  "obsolescence.jsonl": {
+    "seed": 20261207,
+    "items": 60,
+    "groups": {
+      "judged_superseded": {
+        "population": 28,
+        "sampled": 20
+      },
+      "judged_current_closest": {
+        "population": 630,
+        "sampled": 40
+      }
+    }
+  },
+  "duplicates.jsonl": {
+    "seed": 20261207,
+    "items": 40,
+    "groups": {
+      "judged_same": {
+        "population": 13,
+        "sampled": 13
+      },
+      "same_by_text_rule": {
+        "population": 39,
+        "sampled": 10
+      },
+      "judged_different": {
+        "population": 101,
+        "sampled": 17
+      }
+    }
+  },
+  "articles.jsonl": {
+    "seed": 20261207,
+    "items": 40,
+    "groups": {
+      "relevant": {
+        "population": 29,
+        "sampled": 20
+      },
+      "near_miss": {
+        "population": 4,
+        "sampled": 4
+      },
+      "no_match": {
+        "population": 374,
+        "sampled": 16
+      }
+    }
+  }
+}

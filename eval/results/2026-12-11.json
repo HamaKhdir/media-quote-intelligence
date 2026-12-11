@@ -1,0 +1,227 @@
+{
+  "commit": "256a49ab0cc82467e602d96a4609edb90662cda3",
+  "gold_sha256": {
+    "articles.jsonl": "fa54a83412142aea794fffbbd027362d396186dade5a8fa491eae1c6baa981e3",
+    "passages.jsonl": "a0df21e3726cbf0311a3166035e46b8559bbf9992b5bbd2d68034f2a03953367",
+    "obsolescence.jsonl": "8df288b11b772437ad87b9974aa49ce43440252287ab10dd51d8ab0a2d1e4011",
+    "duplicates.jsonl": "8e6d81269b8f4629355680575d50a41e09b410470f327866c36fe551fff703c8"
+  },
+  "tasks": {
+    "articles": {
+      "items": 40,
+      "unknown_system_decision": 0,
+      "groups_match_sample": true,
+      "groups": {
+        "no_match": {
+          "population": 374,
+          "sampled": 16
+        },
+        "relevant": {
+          "population": 29,
+          "sampled": 20
+        },
+        "near_miss": {
+          "population": 4,
+          "sampled": 4
+        }
+      },
+      "raw": {
+        "tp": 16.0,
+        "fp": 4.0,
+        "fn": 0.0,
+        "tn": 20.0,
+        "precision": 0.8,
+        "recall": 1.0,
+        "precision_ci95": [
+          0.583982565906683,
+          0.9193423379822393
+        ],
+        "recall_ci95": [
+          0.8063923170025951,
+          1.0
+        ]
+      },
+      "weighted": {
+        "tp": 23.2,
+        "fp": 5.8,
+        "fn": 0.0,
+        "tn": 378.0,
+        "precision": 0.7999999999999999,
+        "recall": 1.0,
+        "precision_ci95": [
+          0.583982565906683,
+          0.9193423379822392
+        ],
+        "recall_ci95": [
+          0.18955216761306332,
+          1.0
+        ]
+      },
+      "agreement": {
+        "items": 40,
+        "observed": 0.9,
+        "kappa": 0.7938144329896908
+      },
+      "note": "The system's decision is re-derived from the listed title, URL and channel with the current rules; refused articles are never stored. Recall covers only articles the discovery channels listed on the day of the sample."
+    },
+    "passages": {
+      "items": 103,
+      "unknown_system_decision": 0,
+      "groups_match_sample": true,
+      "groups": {
+        "articles": {
+          "population": 2317,
+          "sampled": 103
+        }
+      },
+      "raw": {
+        "tp": 22.0,
+        "fp": 12.0,
+        "fn": 15.0,
+        "tn": 54.0,
+        "precision": 0.6470588235294118,
+        "recall": 0.5945945945945946,
+        "precision_ci95": [
+          0.4791396298916258,
+          0.7851207949341923
+        ],
+        "recall_ci95": [
+          0.43485964609350425,
+          0.736534819034326
+        ]
+      },
+      "weighted": {
+        "tp": 494.893,
+        "fp": 269.942,
+        "fn": 337.427,
+        "tn": 1214.738,
+        "precision": 0.6470588235294118,
+        "recall": 0.5945945945945945,
+        "precision_ci95": [
+          0.4791396298916258,
+          0.7851207949341922
+        ],
+        "recall_ci95": [
+          0.41840482259914535,
+          0.739321245448497
+        ]
+      },
+      "agreement": {
+        "items": 103,
+        "observed": 0.7087378640776699,
+        "kappa": 0.4575140449438203
+      },
+      "note": "Measures selection among the passages the code extracted, in every candidate of 12 random articles. Passages the extractor never offered count as misses only if the labeller added them; none were added."
+    },
+    "obsolescence": {
+      "items": 60,
+      "unknown_system_decision": 0,
+      "groups_match_sample": true,
+      "groups": {
+        "judged_current_closest": {
+          "population": 630,
+          "sampled": 40
+        },
+        "judged_superseded": {
+          "population": 28,
+          "sampled": 20
+        }
+      },
+      "raw": {
+        "tp": 10.0,
+        "fp": 10.0,
+        "fn": 1.0,
+        "tn": 39.0,
+        "precision": 0.5,
+        "recall": 0.9090909090909091,
+        "precision_ci95": [
+          0.2992980068701797,
+          0.7007019931298203
+        ],
+        "recall_ci95": [
+          0.6226415608917041,
+          0.9837678272946745
+        ]
+      },
+      "weighted": {
+        "tp": 14.0,
+        "fp": 14.0,
+        "fn": 15.75,
+        "tn": 614.25,
+        "precision": 0.5,
+        "recall": 0.47058823529411764,
+        "precision_ci95": [
+          0.2992980068701797,
+          0.7007019931298203
+        ],
+        "recall_ci95": [
+          0.09360065062110538,
+          0.8755429236552584
+        ]
+      },
+      "agreement": {
+        "items": 60,
+        "observed": 0.48333333333333334,
+        "kappa": 0.0606060606060605
+      },
+      "note": "The 'judged current' group is the 40 closest pairs, the hardest cases, not a random draw: weighting them as typical of all such pairs makes the weighted recall a pessimistic estimate."
+    },
+    "duplicates": {
+      "items": 40,
+      "unknown_system_decision": 0,
+      "groups_match_sample": true,
+      "groups": {
+        "judged_different": {
+          "population": 101,
+          "sampled": 17
+        },
+        "same_by_text_rule": {
+          "population": 39,
+          "sampled": 10
+        },
+        "judged_same": {
+          "population": 13,
+          "sampled": 13
+        }
+      },
+      "raw": {
+        "tp": 20.0,
+        "fp": 3.0,
+        "fn": 3.0,
+        "tn": 14.0,
+        "precision": 0.8695652173913043,
+        "recall": 0.8695652173913043,
+        "precision_ci95": [
+          0.6787251755146014,
+          0.9546234094181704
+        ],
+        "recall_ci95": [
+          0.6787251755146014,
+          0.9546234094181704
+        ]
+      },
+      "weighted": {
+        "tp": 46.1,
+        "fp": 5.9,
+        "fn": 17.824,
+        "tn": 83.176,
+        "precision": 0.8865384615384616,
+        "recall": 0.7211741971105181,
+        "precision_ci95": [
+          0.6584259393948825,
+          0.9481313018664059
+        ],
+        "recall_ci95": [
+          0.45241937012040856,
+          0.8874459466539171
+        ]
+      },
+      "agreement": {
+        "items": 40,
+        "observed": 0.7,
+        "kappa": 0.3999999999999999
+      },
+      "note": "Only pairs the system compared (or matched by exact text) can be sampled; duplicates it never compared are not measured."
+    }
+  }
+}
