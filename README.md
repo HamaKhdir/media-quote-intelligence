@@ -2,11 +2,13 @@
 
 Collects verbatim media quotes about Russia's war on Ukraine, verifies them deterministically, and publishes a daily 14-day Markdown briefing. Every quote can be traced back to the exact bytes it came from.
 
-> **Status:** S1, S2, S5, S6, S7 and S8 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only [React dashboard](#dashboard) over the reports, the runs and the database, and an [evaluation](#evaluation) against a hand-labelled gold set. See [Roadmap](#roadmap) for what comes next.
+> **Status:** S1, S2, S5, S6, S7, S8 and S9 complete. The pipeline runs end to end on BBC News from 1 October 2026: discovery → article parsing → quote candidates → LLM selection → verification → claims → obsolescence → daily report, with a read-only [React dashboard](#dashboard) over the reports, the runs and the database, and an [evaluation](#evaluation) against a hand-labelled gold set. See [Roadmap](#roadmap) for what comes next.
 
 ![The dashboard overview: quotes in reports, LLM spend against the daily budget, 30 days of activity, the latest report and the last run](docs/screenshots/overview.png)
 
 The task brief is kept verbatim in [`docs/original/TEST_TASK.md`](docs/original/TEST_TASK.md).
+
+Also: the security model in [`SECURITY.md`](SECURITY.md), and the main design decisions with their trade-offs in [`docs/adr/`](docs/adr/README.md).
 
 ---
 
@@ -31,6 +33,40 @@ LLMs are good at judging relevance and bad at copying text exactly. So the syste
 | Judge obsolescence | **LLM** | Haiku answers one question per pair `P1..Pn`, reason first: does the newer quote make the older one no longer current? Code refuses any "yes" whose newer quote is not shown or not from a later day. A superseded quote stays in the database, linked to the quote that overtook it, and leaves the report. |
 | Summarise sections | **LLM, checked by code and by a second LLM call** | One or two sentences per section on what its quotes mean together. The writer sees only that section's quotes as `Q1..Qn` and names the ones it rests on. Code then refuses any text with more than two sentences, quotation marks, or a figure or name that is missing from those quotes. Text that passes goes to a checker call that lists every claim with the quotes that support it; code prints the summary only if every claim is marked supported and names a quote. A refused summary is retried with the reasons, three attempts at most, and otherwise the section says no summary is available. A place and its adjective count as one name (France, French). On the live report 6 of 7 sections got a summary; the seventh was refused three times for generalising from one Baltic state to all three. The checks prefer no summary to a doubtful one. |
 | Report | **code** | Deterministic Markdown of non-obsolete quotes only. Summaries are labelled as generated and are the only LLM-written text. The header says what changed since the previous day's report (new quotes, which are also marked, and quotes that left the window, were superseded, merged or withdrawn) and how many quotes in the window are deliberately not shown. A self-check proves every quote appears byte-for-byte before the file is written; its sha256 is stored. |
+
+```mermaid
+flowchart TB
+    subgraph collect["1 · Collect"]
+        direction LR
+        D["Discover articles<br/>RSS, sitemap, topic pages"] --> F["Fetch and snapshot<br/>robots.txt, sha256"] --> C["Find candidates<br/>quotes and statements"]
+    end
+    subgraph decide["2 · Select and verify"]
+        direction LR
+        S["Select by ID<br/>C1..Cn"] --> V["Verify V1–V10<br/>exact text in snapshot"]
+    end
+    subgraph analyse["3 · Claims and history"]
+        direction LR
+        CL["Write claim<br/>subject, type, value"] --> E["Embed locally<br/>fastembed"]
+        E --> DU["Judge duplicate pairs"]
+        E --> OB["Judge obsolescence pairs"]
+        RV["Re-verify articles<br/>withdraw removed quotes"]
+    end
+    subgraph publish["4 · Publish"]
+        direction LR
+        R["Daily report<br/>deterministic Markdown,<br/>self-check, sha256"]
+        DB[("Postgres + pgvector<br/>quotes, claims, checks,<br/>LLM calls, runs")] --> API["JSON API"] --> UI["React dashboard"]
+    end
+    collect --> decide --> analyse --> publish
+
+    classDef code fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef llm fill:#ffedd5,stroke:#ea580c,color:#7c2d12
+    classDef store fill:#f1f5f9,stroke:#475569,color:#0f172a
+    class D,F,C,V,E,RV,R,API,UI code
+    class S,CL,DU,OB llm
+    class DB store
+```
+
+Blue steps are code; orange steps call the model, which only ever answers about items it is given by ID. Every model call and every decision is stored, so each quote can be traced from the report back to the snapshot it came from.
 
 This separation is an architectural rule, not just a convention: [import-linter](backend/pyproject.toml) fails CI if `quotes.verify` or `quotes.report.render` ever imports `quotes.llm`.
 
@@ -73,18 +109,29 @@ Every call is recorded in `llm_calls` (tokens, cost, latency, prompt version, re
 
 ## Quick start
 
-Requirements: Docker, [uv](https://docs.astral.sh/uv/), Python 3.12, and Node.js 22 for the dashboard.
+Requirements: Docker, [uv](https://docs.astral.sh/uv/), Python 3.12, and Node.js 22 for the dashboard. Everything up to the dashboard works without an API key and costs nothing.
 
 ```bash
-cp .env.example .env              # then set POSTGRES_PASSWORD and QUOTES_ANTHROPIC_API_KEY
+git clone https://github.com/HamaKhdir/media-quote-intelligence.git
+cd media-quote-intelligence
+cp .env.example .env              # choose a database password: set it in POSTGRES_PASSWORD *and* in QUOTES_DATABASE_URL
 docker compose up -d db           # Postgres 16 + pgvector, bound to 127.0.0.1 only
 cd backend
 uv sync
 uv run alembic upgrade head
+uv run pytest -q                  # about 400 tests, offline, no API key needed
+cd ../frontend && npm ci && npm run build && cd ../backend   # the dashboard
+uv run quotes serve               # open http://127.0.0.1:8000/ (empty until the first run)
+```
+
+To collect real data, set `QUOTES_ANTHROPIC_API_KEY` in `.env` and run the pipeline. A daily run costs a few cents at most (see [Measured cost](#measured-cost)), and `QUOTES_DAILY_LLM_BUDGET_USD` (default $1.00) stops the pipeline before it spends more:
+
+```bash
 uv run quotes run-daily           # collect → candidates → select → verify → claims → re-verify → obsolescence → report
 uv run quotes report --as-of 2026-10-20   # rebuild the report of a past day (add --no-summaries for no LLM cost)
-uv run quotes serve               # dashboard on http://127.0.0.1:8000/app/ (build it first, see Dashboard)
 ```
+
+Without a key, every step that needs the model stops with `QUOTES_ANTHROPIC_API_KEY is not set`; nothing is sent anywhere.
 
 Each step can also run on its own: `quotes collect`, `extract-candidates`, `select`, `promote`, `report`. Every step is idempotent, and every run is recorded in the `runs` table, failures included.
 
@@ -217,7 +264,7 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 - Frontend: React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router; tested with Vitest and Testing Library against a mocked API.
 - Quality gates in [CI](.github/workflows/ci.yml): ruff (including bandit security rules), mypy `--strict`, import contracts, pytest with coverage, migrations on a real Postgres, gitleaks over the full history, and pip-audit; for the frontend, generated API types up to date, `tsc` strict, ESLint (type-checked rules), Vitest, a production build and npm audit.
 - Tests never touch the network or spend money: HTTP is mocked with respx and the LLM with a fake client. Fixtures are synthetic (no copyrighted article text in the repository).
-- The dashboard binds to localhost, renders no raw HTML, rejects path traversal and sends a strict Content-Security-Policy.
+- The dashboard binds to localhost, renders no raw HTML, rejects path traversal and sends a strict Content-Security-Policy. What is trusted, what is not, and what is not covered yet: [`SECURITY.md`](SECURITY.md).
 
 ## Roadmap
 
@@ -232,7 +279,8 @@ Postgres, managed by Alembic migrations (reversible; CI runs up → down → up 
 | S7 ✅ | Evaluation: labelling guide, 243-item gold set with two blind labellers and Cohen's kappa, locked by hash; precision and recall weighted by sample group |
 | S8 ✅ | React and TypeScript dashboard on a typed JSON API, replacing the server-rendered pages |
 | S3 | Deployment with invite-only authentication and roles (moved to the end: not required by the brief) |
-| S9–S10 | Hardening and documentation |
+| S9 ✅ | Documentation: security model, architecture decision records, pipeline diagram, a quick start tested from a fresh clone |
+| S10 | Hardening |
 
 ---
 

@@ -24,8 +24,7 @@ Design decisions
 from __future__ import annotations
 
 import re
-
-import pysbd
+import warnings
 
 from quotes.parse.candidates import (
     _MAX_SPEAKER_WORDS,
@@ -38,6 +37,12 @@ from quotes.parse.candidates import (
     _speaker_before_verb,
 )
 from quotes.parse.text import is_heading, plain_text
+
+with warnings.catch_warnings():
+    # pysbd's source has invalid escape sequences; Python reports them as a
+    # SyntaxWarning on every run, which looks like an error but is harmless.
+    warnings.simplefilter("ignore", SyntaxWarning)
+    import pysbd
 
 STATEMENT_EXTRACTOR_VERSION = "s2"  # s2: "posted" is not a speech verb
 MAX_WORDS = 120  # longer "sentences" are usually lists or broken segmentation
