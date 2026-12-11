@@ -1,4 +1,4 @@
-"""Pieces shared by the HTML pages and the JSON API.
+"""Pieces shared by the JSON API and the file downloads.
 
 Both read the same database session, the same report files and the same
 search filters, so the security rules live in one place:
@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import Depends, HTTPException, Query
 from sqlalchemy.orm import Session, sessionmaker
@@ -43,6 +44,12 @@ PageNumber = Annotated[int, Query(ge=1)]
 
 def pages(total: int) -> int:
     return max(1, math.ceil(total / PAGE_SIZE))
+
+
+def url(path: str, **params: object) -> str:
+    """A path with its query string; empty values are left out."""
+    kept = {k: str(v) for k, v in params.items() if v not in (None, "")}
+    return f"{path}?{urlencode(kept)}" if kept else path
 
 
 # ---------------------------------------------------------------- reports ---

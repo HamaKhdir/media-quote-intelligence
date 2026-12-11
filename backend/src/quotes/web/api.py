@@ -36,6 +36,7 @@ from quotes.web.common import (
     report_names,
     report_path,
     report_size,
+    url,
 )
 from quotes.web.queries import PAGE_SIZE
 from quotes.web.schemas import (
@@ -59,7 +60,6 @@ from quotes.web.schemas import (
     RunPage,
     RunSummary,
 )
-from quotes.web.views import url
 
 router = APIRouter(prefix="/api", tags=["api"])
 

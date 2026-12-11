@@ -328,15 +328,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app)
 
 
-def test_home_shows_latest_report_sanitised(client: TestClient) -> None:
-    r = client.get("/")
-    assert r.status_code == 200
-    assert "Latest report" in r.text
-    assert "<script>" not in r.text  # stripped by the sanitiser
-    assert 'href="https://www.bbc.co.uk/x"' in r.text
-    assert "default-src 'none'" in r.headers["content-security-policy"]
-
-
 def test_raw_markdown_is_downloadable_byte_for_byte(client: TestClient, tmp_path: Path) -> None:
     r = client.get("/reports/2026-12-05.md")
     assert r.status_code == 200
@@ -345,7 +336,7 @@ def test_raw_markdown_is_downloadable_byte_for_byte(client: TestClient, tmp_path
 
 @pytest.mark.parametrize("name", ["..%2F..%2Fetc%2Fpasswd", "2026-13-99x", "latest"])
 def test_report_names_cannot_escape_the_reports_directory(client: TestClient, name: str) -> None:
-    assert client.get(f"/reports/{name}").status_code == 404
+    assert client.get(f"/reports/{name}.md").status_code == 404
 
 
 def test_seen_quotes_feeds_v9_with_stored_quotes(db: tuple[Session, Path]) -> None:
