@@ -10,6 +10,7 @@ Routes
 - GET /quotes/{id}            one quote with its full audit trail
 - GET /health                 liveness check
 - GET /api/...                the same data as JSON (see quotes.web.api)
+- GET /app/...                the React dashboard, built into frontend/dist
 
 Security
 - Read-only by construction: every route is a GET, the database session is
@@ -20,7 +21,9 @@ Security
   directory (no path traversal).
 - Markdown is converted to HTML and then sanitised with nh3 (allow-list of
   tags); every other value is HTML-escaped; every response carries a strict
-  Content-Security-Policy (no scripts at all).
+  Content-Security-Policy (no scripts at all). The React app under /app gets
+  a policy that allows only this site's own scripts and styles: nothing
+  inline, nothing from another origin.
 - CSV cells that a spreadsheet would run as a formula are neutralised.
 """
 
@@ -29,12 +32,14 @@ from __future__ import annotations
 import csv
 import io
 from datetime import datetime, time
+from pathlib import Path
 
 import markdown
 import nh3
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
+from quotes.config import REPO_ROOT
 from quotes.db.models import Quote, Run
 from quotes.pipeline.report import REBUILT_DIR
 from quotes.web import queries
@@ -70,13 +75,19 @@ app.include_router(api_router)
 _ALLOWED_TAGS = {"h1", "h2", "h3", "p", "ul", "ol", "li", "a", "strong", "em", "code", "blockquote"}
 # Forms only submit searches back to this site; nothing else is allowed.
 _CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'"
+_APP_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
+)
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
     response: Response = await call_next(request)
-    response.headers["Content-Security-Policy"] = _CSP
+    app_page = request.url.path == "/app" or request.url.path.startswith("/app/")
+    response.headers["Content-Security-Policy"] = _APP_CSP if app_page else _CSP
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -85,6 +96,41 @@ async def security_headers(request: Request, call_next):  # type: ignore[no-unty
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+# ------------------------------------------------------------ React app ---
+
+
+def frontend_dir() -> Path:
+    return REPO_ROOT / "frontend" / "dist"
+
+
+@app.get("/app", include_in_schema=False)
+def app_root() -> RedirectResponse:
+    return RedirectResponse("/app/")
+
+
+@app.get("/app/{path:path}", include_in_schema=False)
+def app_files(path: str) -> Response:
+    """A built file of the React app, or its index.html for any page address.
+
+    The resolved path must stay inside the build folder, so `..` cannot reach
+    other files. Hashed assets are cached for a year; index.html never is.
+    """
+    root = frontend_dir().resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        return PlainTextResponse(
+            "The dashboard is not built yet: cd frontend && npm ci && npm run build",
+            status_code=404,
+        )
+    target = (root / path).resolve()
+    if path and target.is_relative_to(root) and target.is_file():
+        cache = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
+        return FileResponse(target, headers={"Cache-Control": cache})
+    if path.startswith("assets/") or "." in path.rsplit("/", 1)[-1]:
+        raise HTTPException(status_code=404)  # a missing file, not a page address
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 # ---------------------------------------------------------------- reports ---

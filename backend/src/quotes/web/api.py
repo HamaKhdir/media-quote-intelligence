@@ -86,7 +86,8 @@ def overview(db: Db) -> Overview:
         spend_all_time_usd=queries.spend(db),
         daily_budget_usd=get_settings().daily_llm_budget_usd,
         activity=[
-            DayActivityOut(day=a.day, quotes=a.quotes, cost_usd=a.cost_usd) for a in activity
+            DayActivityOut(day=a.day, quotes=a.quotes, published=a.published, cost_usd=a.cost_usd)
+            for a in activity
         ],
     )
 

@@ -213,11 +213,14 @@ def london_midnight(day: date | None = None) -> datetime:
 class DayActivity:
     day: date
     quotes: int  # quotes stored that day (extraction date, London)
+    published: int  # quotes from articles published that day (London)
     cost_usd: float  # LLM spend that day
 
 
 def daily_activity(session: Session, *, days: int, today: date | None = None) -> list[DayActivity]:
-    """Quotes stored and LLM spend per London day, oldest first, empty days included.
+    """Quotes stored, quotes published and LLM spend per London day, oldest first.
+
+    Empty days are included.
 
     The rows are bucketed in Python rather than with SQL date functions, which
     differ between Postgres and SQLite; one month is a few thousand rows.
@@ -226,17 +229,17 @@ def daily_activity(session: Session, *, days: int, today: date | None = None) ->
     first = last - timedelta(days=days - 1)
     since = london_midnight(first)
     quotes = dict.fromkeys((first + timedelta(days=i) for i in range(days)), 0)
+    published = dict.fromkeys(quotes, 0)
     cost = dict.fromkeys(quotes, 0.0)
-    for moment in session.scalars(
-        select(Quote.extraction_date).where(Quote.extraction_date >= since)
-    ):
-        day = moment.astimezone(LONDON).date()
-        if day in quotes:
-            quotes[day] += 1
+    for column, counts in ((Quote.extraction_date, quotes), (Quote.publication_date, published)):
+        for moment in session.scalars(select(column).where(column >= since)):
+            day = moment.astimezone(LONDON).date()
+            if day in counts:
+                counts[day] += 1
     for moment, usd in session.execute(
         select(LlmCall.created_at, LlmCall.cost_usd).where(LlmCall.created_at >= since)
     ):
         day = moment.astimezone(LONDON).date()
         if day in cost:
             cost[day] += usd
-    return [DayActivity(day, quotes[day], round(cost[day], 6)) for day in quotes]
+    return [DayActivity(day, quotes[day], published[day], round(cost[day], 6)) for day in quotes]

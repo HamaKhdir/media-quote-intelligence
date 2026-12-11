@@ -174,7 +174,8 @@ class QuoteDetail(QuoteSummary):
 
 class DayActivityOut(Out):
     day: date
-    quotes: int
+    quotes: int  # stored that day
+    published: int  # from articles published that day
     cost_usd: float
 
 

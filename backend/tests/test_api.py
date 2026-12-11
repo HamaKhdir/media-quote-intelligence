@@ -193,11 +193,14 @@ def test_activity_is_bucketed_by_london_day(world: World) -> None:
     call(world, 0.5, datetime(2026, 7, 2, 8, tzinfo=UTC))
     world.s.flush()
 
+    late.publication_date = datetime(2026, 7, 2, 23, 30, tzinfo=UTC)  # 3 July in London
+    world.s.flush()
+
     days = daily_activity(world.s, days=3, today=date(2026, 7, 3))
-    assert [(d.day.day, d.quotes, d.cost_usd) for d in days] == [
-        (1, 1, 0.0),
-        (2, 1, 0.5),
-        (3, 0, 0.0),
+    assert [(d.day.day, d.quotes, d.published, d.cost_usd) for d in days] == [
+        (1, 1, 0, 0.0),
+        (2, 1, 0, 0.5),
+        (3, 0, 1, 0.0),
     ]
 
 
@@ -309,3 +312,61 @@ def test_the_openapi_document_describes_every_api_route(client: TestClient) -> N
     }
     schemas = spec["components"]["schemas"]
     assert {"Overview", "QuotePage", "QuoteDetail", "RunDetail", "Evaluation"} <= set(schemas)
+
+
+# ------------------------------------------------------------- React app ---
+
+
+@pytest.fixture
+def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><div id=root></div>")
+    (dist / "assets" / "index-abc.js").write_text("console.log(1)")
+    (tmp_path / "secret.txt").write_text("not for the web")
+    monkeypatch.setattr("quotes.web.app.frontend_dir", lambda: dist)
+    return dist
+
+
+def test_the_app_is_served_for_any_page_address(client: TestClient, built: Path) -> None:
+    for path in ("/app/", "/app/quotes/7", "/app/reports/daily/2026-12-06"):
+        r = client.get(path)
+        assert r.status_code == 200 and "id=root" in r.text, path
+        assert r.headers["cache-control"] == "no-cache"
+    asset = client.get("/app/assets/index-abc.js")
+    assert asset.text == "console.log(1)" and "immutable" in asset.headers["cache-control"]
+    assert client.get("/app", follow_redirects=False).headers["location"] == "/app/"
+
+
+@pytest.mark.parametrize(
+    "path", ["/app/../secret.txt", "/app/%2e%2e/secret.txt", "/app/assets/missing.js", "/app/x.png"]
+)
+def test_the_app_never_serves_other_files(client: TestClient, built: Path, path: str) -> None:
+    r = client.get(path)
+    assert "not for the web" not in r.text
+    assert r.status_code == 404 or "id=root" in r.text
+
+
+def test_the_app_gets_a_strict_policy_without_inline_code(client: TestClient, built: Path) -> None:
+    csp = client.get("/app/quotes").headers["content-security-policy"]
+    assert "script-src 'self'" in csp and "style-src 'self'" in csp
+    assert "unsafe" not in csp and "frame-ancestors 'none'" in csp
+    # The server-rendered pages keep their own policy, with no scripts at all.
+    assert "script" not in client.get("/reports").headers["content-security-policy"]
+
+
+def test_an_unbuilt_app_says_how_to_build_it(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("quotes.web.app.frontend_dir", lambda: tmp_path / "missing")
+    r = client.get("/app/")
+    assert r.status_code == 404 and "npm run build" in r.text
+
+
+def test_the_frontend_types_match_the_api() -> None:
+    """frontend/openapi.json is regenerated with `npm run gen:api` after an API change."""
+    from quotes.config import REPO_ROOT
+    from quotes.web.openapi import document
+
+    committed = (REPO_ROOT / "frontend" / "openapi.json").read_text(encoding="utf-8")
+    assert committed == document(), "run `npm run gen:api` in frontend/"
